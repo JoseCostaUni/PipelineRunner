@@ -11,9 +11,18 @@ To change one: open it at excalidraw.com (*Open*, or drag the file in), edit, th
 
 | Diagram | Shows | Used in |
 |---|---|---|
-| `architecture` | what runs where: Ulisses, Deucalion's login node, a compute node, the tunnel | [architecture](../architecture.md) |
+| `architecture` | what runs where: Ulisses, the internet, Deucalion's login node, a compute node and its shared file system; the tunnel through the login node | [architecture](../architecture.md) |
 | `data-lifecycle` | CNES's data lifecycle as it runs today, and the proposal for large data | [open problems](../open-problems.md) |
 | `tc21-time` | where TC21's 27 minutes went, pod by pod (run `20261125-165404`) | [results](../results.md) |
 
 The numbers in `tc21-time` come from that run's `TC21/workflow.json` (each pod's start and end) and
 `TC21/logs.txt` ("reverse tunnel ready after N s", and the transfers' own logs).
+
+**The logos and icons** in `architecture` are images embedded in the scene:
+- the Kubernetes, Argo, interLink and zot logos from CNCF's artwork (github.com/cncf/artwork);
+- the pod icon from Kubernetes' icon set (github.com/kubernetes/community, `icons/`, CC BY 4.0);
+- the Slurm logo from Wikimedia Commons;
+- MinIO, Docker, GitHub, GitLab and Python from Simple Icons (CC0);
+- the generic icons (server, CPU, folder, terminal, cloud...) from Lucide (ISC licence).
+
+The logos are their owners' trademarks, shown here only to name the software.

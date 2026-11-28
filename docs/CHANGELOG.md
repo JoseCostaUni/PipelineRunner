@@ -18,6 +18,32 @@ three Lima VMs. Since 24 Nov 2026 `main` has only `reverse`; entries below that 
 
 ---
 
+## 2026-11-26: the architecture diagram corrected, with logos
+
+**What changed.** `docs/diagrams/architecture` was redrawn, with logos and icons embedded as images.
+- **The internet:** the registries are now outside Ulisses. The old drawing had them inside its box, as
+  if Ulisses held them. The image mirror reaches them from Ulisses; a compute node has no route to them.
+- **The tunnel:** it now goes through the login node. The shadow pod's SSH session reaches the login
+  node, `srun --overlap` runs there, and Slurm carries its stdin/stdout to the `sshd` in the job. The
+  old drawing had a single arrow from the shadow pod to the compute node, as if they were connected.
+- **The shared file system:** drawn as what it is, mounted on both nodes. It holds the plugin's folder
+  for each pod (the job script and container settings written from the login node; logs and exit codes
+  read back from there) and the pod's emptyDirs. The old drawing showed it in the compute node, unused.
+- **Deucalion's internal network** is named: Slurm and the shared file system use it. What the compute
+  nodes lack is a route out of Deucalion.
+- **Sources:** `docs/diagrams/README.md` credits the logos and icons.
+
+**Why.** The user, about the weekly slide: the diagram "isnt actually correct because it says it
+fetches things internet which is inside ulisses". They also asked for "more images instead of just
+containers with text", and for the points they expect to confuse in the meeting: what sbatch does, how
+the compute node and the login node talk, whether the compute node talks to Ulisses directly, what the
+shared file system is for, and what the image mirror and the shadow pod are.
+
+**Evidence.** The paths drawn are those of `docs/architecture.md` (sections 2.2 and 2.3) and
+`runner/hpc/SlurmConfig.yaml` (`DataRootFolder`, `SocketDirRoot`). No behaviour changed.
+
+---
+
 ## 2026-11-25, 18:30: diagrams in Excalidraw
 
 **What changed.** `docs/diagrams/`: three diagrams as Excalidraw scenes, each with a PNG that carries
