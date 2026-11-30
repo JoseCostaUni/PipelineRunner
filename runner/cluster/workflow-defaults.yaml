@@ -2,12 +2,12 @@
 # of the ConfigMap argo/workflow-controller-configmap ('lisa down' puts back exactly what was there).
 #
 # Every workflow's pods go to our virtual node, as Slurm jobs of this account and partition, and every
-# pod asks interLink's reverse tunnel for what it must reach from the compute node. This is what lets
+# pod's job first connects to the tunnel: the Slurm plugin writes the pre-exec annotation into the job
+# script, and it sources the tunnel's end on the HPC side (runner/hpc/tunnel/pre-exec.sh). This is what lets
 # the workflows stay plain Argo. It applies to every workflow of this Argo, other users' too.
 #
-# With IMAGE_MIRROR=on, lisa adds two things here (docs/architecture.md, "Any image"):
-#   interlink.eu/reverse-bind: <MIRROR_BIND>   every pod's relay at the same address
-#   --exclusive in the Slurm flags              so two pods never share a node and that address
+# With IMAGE_MIRROR=on, lisa adds --exclusive to the Slurm flags: every job's relay then takes the same
+# address, MIRROR_BIND, so two jobs must never share a node (docs/architecture.md, "Any image").
 spec:
   nodeSelector:
     kubernetes.io/hostname: ${node}
@@ -17,5 +17,4 @@ spec:
   podMetadata:
     annotations:
       slurm-job.vk.io/flags: "--account=${account} --partition=${partition}"
-      # Space separated, each host:port or local_port:host:port; names, not IP addresses.
-      interlink.eu/reverse-forwards: "${forwards}"
+      slurm-job.vk.io/pre-exec: "${pre_exec}"

@@ -14,7 +14,7 @@ How it works is in [architecture.md](architecture.md); why each thing is the way
 | What | Where |
 |---|---|
 | Ulisses | `ssh ulisses` from the Mac with the FEUP VPN on (`jcosta@10.227.63.27`, key `~/.ssh/id_ed25519_work_key`). No sudo; cluster-admin kubeconfig from Isabel. Repository in `~/PipelineRunner`, the tool's state in `~/lisa-runner` |
-| Deucalion | `jcosta.up@ln01.deucalion.macc.fccn.pt`, from Ulisses with `~/.ssh/id_ed25519`. Slurm account `F202500007HPCVLABUPORTOX`, partition `normal-x86`, `HPC_PROJECT_ROOT=/home/jcosta.up/lisa`. 150 processes and threads per user on the login node; no linger; compute nodes have `python3` 3.6.8 and `sshd` |
+| Deucalion | `jcosta.up@ln01.deucalion.macc.fccn.pt`, from Ulisses with `~/.ssh/id_ed25519`. Slurm account `F202500007HPCVLABUPORTOX`, partition `normal-x86`, `HPC_PROJECT_ROOT=/home/jcosta.up/lisa`. 150 processes and threads per user on the login node; no linger; `ssh -R` enabled for the account (Nov 2026); compute nodes have `python3` 3.6.8 and `ssh`, and reach ln01 at 10.1.0.2 |
 | Settings | `settings/deucalion.env` on Ulisses (not in git: it holds the MinIO keys), `GS_ENDPOINT=cluster` |
 | Testbed | Lima VMs `tb-cn`, `tb-login`, `tb-ulisses` on the Mac; section 3 |
 
@@ -23,8 +23,8 @@ How it works is in [architecture.md](architecture.md); why each thing is the way
 - **Kubernetes:** `kubectl get nodes` lists the node `ulisses`.
 - **Deucalion from Ulisses:** `ssh -i ~/.ssh/id_ed25519 jcosta.up@ln01.deucalion.macc.fccn.pt hostname`
   works. New keys can take hours to be accepted.
-- **Internet from Ulisses:** github.com, go.dev and pypi.org (for `make setup`), ghcr.io (the shadow
-  image).
+- **Internet from Ulisses:** github.com, go.dev and pypi.org (for `make setup`), ghcr.io (the tunnel's
+  image, interLink's `ssh-tunnel`).
 - **The cluster is shared with Gustavo.** While offload is on (`make up` until `make down`), every
   workflow of that Argo goes to your virtual node.
 
@@ -78,26 +78,39 @@ Python dependencies into `.venv` (Python 3.11, Ulisses's own).
 `results/check-<time>.txt`:
 - **Ulisses:** the settings, cluster-admin, Argo's executor image against `ARGO_EXEC_IMAGE`, the Global
   Storage, free ports, the API server's certificate for the name the jobs use.
-- **The login node:** Slurm, `squeue --me`, Singularity with `--no-eval`, room in `HPC_PROJECT_ROOT`, the
-  sidecar's port, the plugin's download, the partition (`OverSubscribe`, `ProctrackType`).
+- **The login node:** Slurm, Singularity with `--no-eval`, room in `HPC_PROJECT_ROOT`, the sidecar's
+  port, the plugin's download, the partition (`OverSubscribe`, `ProctrackType`), and that its sshd lets
+  the account bind a Unix socket with `ssh -R` (a socket in `runner/` for a second), as the tunnel does.
 - **A compute node:** a short job on `SLURM_PARTITION`. On an offline partition every URL answers `000`
-  or nothing; the project folder must be visible; `python3`, `sshd` and `srun --overlap` must work.
-  Keep this output: it shows that the partition really has no network.
+  or nothing; the project folder must be visible; `python3` and `ssh` must be there, and the login node's
+  sshd reachable at `HPC_LOGIN_INTERNAL`. After `make up`, also that the jobs' key logs in there and may
+  forward to a Unix socket. It prints the node's address, for `JOB_KEY_FROM`. Keep this output: it shows
+  that the partition really has no network.
+
+**`make bench [MIB=1024]`** measures each hop on its own, both ways: Ulisses to the login node over one
+SSH connection (the tunnel's hop), and the login node to a job through `srun`'s stdin and stdout (Slurm's
+I/O forwarding, the per-pod tunnel's path). Kept in `results/bench-<time>.txt`.
 
 **`make up`** prints each step and stops at the first that fails; every step can be repeated:
 1. offload off, so no new pod goes to the HPC side while things change;
 2. the sidecar's files to the login node, the sidecar (restarted only if its configuration changed),
-   and the images (built beforehand, `IMAGE_MIRROR=off`);
+   and the images (built beforehand, `IMAGE_MIRROR=off`). With the sidecar, the tunnel's end in the
+   jobs: `HPC_PROJECT_ROOT/tunnel/` with `pre-exec.sh`, `tunnel.env`, the relay and the login node's
+   host keys, and the jobs' key, added to `~/.ssh/authorized_keys` to forward only;
 3. with `IMAGE_MIRROR=on`, the image mirror;
 4. the tunnel's credentials (the SSH key as a Secret, the login node's host keys as a ConfigMap), the
    Global Storage under a Service name, then interLink: the SSH tunnel to the sidecar, the API, the
    virtual kubelet. Its serving certificate request is approved, or container logs would not work;
-5. a pod with the shadow's image reaches the login node's SSH port;
-6. the Global Storage as Argo's artifact repository in `ARGO_NAMESPACE`;
-7. offload on: Argo's `workflowDefaults` send every workflow's pods to your virtual node.
+5. a pod with the tunnel's image reaches the login node's SSH port;
+6. the tunnel: its Deployment, then from the login node a check that every socket is there and that the
+   Kubernetes API and the Global Storage answer through theirs;
+7. the Global Storage as Argo's artifact repository in `ARGO_NAMESPACE`;
+8. offload on: Argo's `workflowDefaults` send every workflow's pods to your virtual node, each with the
+   pre-exec that connects its job to the tunnel.
 
 interLink's processes survive the end of your SSH session, not a reboot of Ulisses: run `make up`
-again after one. `make down` switches offload off and stops interLink, but leaves the sidecar running.
+again after one. `make down` switches offload off and stops the tunnel and interLink, but leaves the
+sidecar running.
 
 **`make test`** first checks that both sides are up, then resets the test data in the Global Storage
 (everything under `tests/` deleted, each test's `input/` uploaded), so that an earlier run cannot make a
@@ -122,7 +135,7 @@ Everything goes to `results/<time>/`:
 | `where.tsv` | Every step pod: its Kubernetes node, Slurm job, partition, compute node and state |
 | `results.json` | The same as the report, for programs |
 | `config/` | Both sides' configuration as the run started |
-| `TC<NN>/` | `workflow.yaml` as submitted, `workflow.json` as it ended, `logs.txt` (every container's own output; each starts with `interLink: reverse tunnel ready after <n>s`), `diag.txt` for a failed test |
+| `TC<NN>/` | `workflow.yaml` as submitted, `workflow.json` as it ended, `logs.txt` (every container's own output; each starts with `lisa: tunnel ready after <n>s`, which `where.tsv` and the report show per pod), `diag.txt` for a failed test |
 | `evidence/` | After `make evidence`: versions, configuration, logs of the run's time, Slurm's record. Secrets blanked and checked |
 
 **Checking a result by hand,** without the tool:
@@ -261,12 +274,14 @@ interface (a UI, a submission service) would rely on the same:
 | Ulisses, namespace `ARGO_NAMESPACE` | Service (and EndpointSlice) `GS_SERVICE`, for a Global Storage outside the cluster | `make down` |
 | Ulisses, namespace `ARGO_NAMESPACE`, `GS_ENDPOINT=cluster` | Deployment `lisa-minio`, Service `GS_SERVICE`, Secret `lisa-minio-root`: data in an `emptyDir` | `make minio-off` |
 | Ulisses, namespace `ARGO_NAMESPACE`, `IMAGE_MIRROR=on` | Deployment, Service and ConfigMap `image-mirror`; Secret `image-mirror-credentials` (**your registry token**, if `MIRROR_PRIVATE_TOKEN` is set) | `make mirror-off` |
-| Ulisses, namespace `INTERLINK_NODE_NAME` | Secret `lisa-hpc-ssh-key` (**the private key `SSH_KEY`**) and ConfigMap `lisa-hpc-known-hosts`; interLink copies both into each shadow namespace | `make down` deletes them and every copy |
+| Ulisses, namespace `INTERLINK_NODE_NAME` | Deployment and ConfigMap `lisa-tunnel` (the tunnel); Secret `lisa-hpc-ssh-key` (**the private key `SSH_KEY`**) and ConfigMap `lisa-hpc-known-hosts` | `make down` deletes them (and the copies interLink made into shadow namespaces in earlier versions) |
 | Ulisses, node `INTERLINK_NODE_NAME` | the virtual node and its approved serving certificate request | `make restore` |
 | Ulisses, containerd | image `ghcr.io/interlink-hq/interlink/ssh-tunnel:0.6.3` | stays (removing it needs root) |
 | Deucalion, `HPC_PROJECT_ROOT/runner/` | `hpc.sh`, `hpc.env` (settings without keys) and the files below, as `sync` left them | delete the folder |
 | Deucalion, `HPC_PROJECT_ROOT/sidecar/` | the Slurm plugin, `SlurmConfig.yaml`, `sidecar.log`, the subPath fix, `resources.sh`, the job folders (`jobs/`: a pod's data, keys and tokens while it runs; plugin 0.6.3 leaves an empty folder per pod) | delete the folder after `make restore` |
-| Deucalion, `HPC_PROJECT_ROOT/sock/`, `images/` | the tunnel's socket folders; the images built beforehand | delete the folders |
+| Deucalion, `HPC_PROJECT_ROOT/tunnel/` | the tunnel's sockets (bound by its end in the cluster), `pre-exec.sh`, `tunnel.env`, `relay.py`, `known_hosts`, the jobs' key `job_key` | delete the folder after `make restore` |
+| Deucalion, `~/.ssh/authorized_keys` | one line ending with `lisa-runner-jobs`: the jobs' key, which may only forward (and only `from=JOB_KEY_FROM`) | `make restore` removes it |
+| Deucalion, `HPC_PROJECT_ROOT/sock/`, `images/` | each pod's private socket folder (while it runs); the images built beforehand | delete the folders |
 | Deucalion, `~/.config/systemd/user/lisa-sidecar.service` | the sidecar's user service; linger if the site allows it | `make restore` |
 | Deucalion, `~/.singularity/cache` | images the jobs pulled from the mirror (`IMAGE_MIRROR=on`) | `singularity cache clean` |
 | Global Storage | bucket `GS_BUCKET`, test data under `tests/` (reset before every run) | `make minio-off`, or delete them |
@@ -305,9 +320,12 @@ phase, and the Slurm job that runs it. interLink's logs are in `~/lisa-runner/lo
 | The sidecar does not start | `make login`, then `tail ../sidecar/sidecar.log` and `systemctl --user status lisa-sidecar`. A `SocketDirRoot` error means the path is not valid for the plugin (`check` tests it) |
 | `hpc.sh images` fails with `pthread_create` or `Resource temporarily unavailable` | The limit of 150 processes and threads per user on the login node: look for leftover processes of yours there (`ps -u $USER`) |
 | The virtual node is not Ready after `up` | `make diag`; `il-tunnel.log` shows SSH problems, `il-api.log` the calls to the sidecar, `il-vk.log` the node and the pods |
+| `check`: the login node's sshd does not let the account bind a Unix socket | The site must allow remote forwarding for the account: `AllowTcpForwarding yes` or `remote` (OpenSSH checks a Unix socket's `-R` against it too), and `AllowStreamLocalForwarding` not `no` |
+| `up`: the tunnel did not come up, or does not work end to end | `make diag` shows its log. `could not reach`: the key or the host keys (as for `make check`); `remote port forwarding failed`: a stale socket the tunnel could not remove, or the site's sshd refuses `ssh -R` |
 | `logs.txt` says `tls: internal error` | The virtual kubelet's serving certificate was not approved: `kubectl get csr`, then `make up` again |
-| A pod stays `Pending` | `make diag`: the shadow waits for the job to start, then reaches it with `srun --overlap`; an `srun` error means the site refuses it. `make hpc A=status` shows the queue |
-| `init` fails | `job.out` in the job folder must say `reverse tunnel ready`. If it does, check the Global Storage Service: `kubectl -n <ARGO_NAMESPACE> get svc,endpointslice` |
+| A pod stays `Pending` | `make hpc A=status` shows the queue: the job may be waiting for a node |
+| A job fails with `the tunnel did not answer within 300s` | Its `ssh -L` to the login node, or the tunnel. `make status`: the tunnel must be `1/1 ready`. `make check`: the probe must show the login node's sshd reachable and the jobs' key logging in and forwarding (`HPC_LOGIN_INTERNAL`, `JOB_KEY_FROM`). The ssh's own errors are in `job.out` |
+| `init` fails | `job.out` in the job folder must say `lisa: tunnel ready`. If it does, check the Global Storage Service: `kubectl -n <ARGO_NAMESPACE> get svc,endpointslice` |
 | `main` finds a folder where it expects a file | The subPath fix did not run: `subpath-fix.log` in the job folder lists the binds it rewrote, and `SbatchPath` in `sidecar/SlurmConfig.yaml` must point to it |
 | "image not found" | `IMAGE_MIRROR=off`: the pod names an image that is not in `IMAGES`. Add it, then `make hpc A=images` |
 | `IMAGE_MIRROR=on`: a pull fails in `job.out` | `kubectl -n <ARGO_NAMESPACE> logs deploy/image-mirror`. A `mksquashfs` or thread error means the compute node's process limit is below its CPU count (the probe's `processes` line) |

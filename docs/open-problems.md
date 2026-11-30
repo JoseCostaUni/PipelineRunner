@@ -35,23 +35,28 @@ Updated the evening of 25 Nov 2026.
    - whether ingest and dispatch may run on the login node at these sizes (there are no transfer nodes).
 
    Write it up first as an architecture decision record, with the measurements.
-2. **Less set-up per pod.** About 1.5 minutes of every step is the tunnel coming up, before any container
-   starts. Find where it goes (the shadow pod's logs: waiting for the job, `srun --overlap`, `sshd`, the
-   forwards), then:
-   - propose to interLink what would shorten it (e.g. how often the shadow looks for the job);
-   - a Slurm reservation during trials, so jobs do not wait in the queue;
-   - longer term, a pilot job: one allocation kept for a workflow, its pods run inside it, one tunnel for
-     all. It changes interLink's plugin and shadow (or brings back wrappers, which CNES does not want): a
-     design study, worth a thesis section.
+2. **Less set-up per pod.** *The tunnel's part is done (30 Nov 2026, the shared tunnel):* one SSH
+   connection for every job instead of a shadow pod, `srun --overlap` and an `sshd` per pod, and the data
+   off Slurm's I/O forwarding ([architecture](architecture.md), 2.4). To do:
+   - **on Deucalion:** `make check` (`ssh -R` for the account, binding a Unix socket; from a compute node, ln01's
+     sshd at `HPC_LOGIN_INTERNAL`, then the jobs' key after `make up`), set `JOB_KEY_FROM` from the
+     probe's node address, then `make bench`, the full suite, and TC21 against `20261125-165404`:
+     each pod's set-up (`where.tsv`), each transfer's MiB/s, the total;
+   - what is left per pod is Slurm's own: the queue, starting the job, converting a new image. A Slurm
+     reservation during trials, so jobs do not wait in the queue;
+   - longer term, a pilot job: one allocation kept for a workflow, its pods run inside it. It changes
+     interLink's plugin (or brings back wrappers, which CNES does not want): a design study, worth a
+     thesis section.
 3. **Keep data movement in the cluster.** CNES's ingest and dispatch only copy between storages; with the
    LocalStorage on Ulisses they cross the tunnel twice for nothing (TC21's ingest: down and back up).
    Offload is all-or-nothing today: route per step (their system modules stay in the cluster, the science
    modules go to Deucalion), without changing their pipeline. Matches Bastien's model ("Ingest and
    dispatch cannot be performed on the compute nodes").
 4. **Measure what is still unknown:**
-   - several pods transferring at once (each has its own tunnel): TC21 with `nb-parallel-modules: 3`;
-     also the login node's 150-process limit;
-   - `obelix.h5` (10 GiB) with one module (about 11 GiB of the 25 GiB quota);
+   - several pods transferring at once, now through one SSH connection: TC21 with
+     `nb-parallel-modules: 3`; also the login node's 150-process limit (one `sshd` per running pod now);
+   - `obelix.h5` (10 GiB) with one module (about 11 GiB of the 25 GiB quota), in both modes (the
+     per-pod tunnel from the tag `per-pod-tunnel`): at that size the data, not the set-up, decides;
    - TC20 on Deucalion; Slurm's queue time apart from the tunnel (`sacct` against `where.tsv`).
 5. **The full suite with the image mirror,** then decide whether it becomes the default.
 6. **The subPath wrapper,** the last piece of our code on the site. The patch is ready with a unit test
@@ -59,12 +64,12 @@ Updated the evening of 25 Nov 2026.
    nobody had reported it. (a) An issue and a PR on `interlink-hq/interlink-slurm-plugin`, the right end
    state, citable in the thesis; (b) the plugin built from tag 0.6.3 with the patch, which removes the
    wrapper now but makes us maintain a build. Not now (decided 25 Nov).
-7. **A per-pod image prefix, proposed to interLink.** With the mirror, every pod's relay takes one fixed
-   address, hence `--exclusive` and the `proctrack/cgroup` requirement. interLink already derives a relay
-   address per pod from its UID (`reverseBindAddress`): an annotation such as
-   `interlink.eu/reverse-image-mirror: host:port` could add the forward and set
-   `slurm-job.vk.io/image-root` to `docker://<that pod's address>:<port>/`. The alternative, in the
-   plugin: pull on the login node at submission (an image cache, a pull policy, the job held until the
+7. **A per-pod image prefix.** With the mirror, every pod's relay takes one fixed address, hence
+   `--exclusive` and the `proctrack/cgroup` requirement. Every job already derives an address of its own
+   from its pod's UID (`pre-exec.sh`), but the image prefix is fixed before the job runs: the plugin's
+   `slurm-job.vk.io/image-root` would have to be set per pod to `docker://<that pod's address>:5000/`, by
+   something that knows the UID (interLink's virtual kubelet, or a mutating webhook). The alternative, in
+   the plugin: pull on the login node at submission (an image cache, a pull policy, the job held until the
    pull ends).
 8. **The plugin's DeletePod panic,** reported upstream or built from the tag. The 0.6.3 release binary
    panics on every pod deletion (a nil `*JidStruct`), which the tag's source already guards: the binary
@@ -105,9 +110,9 @@ Updated the evening of 25 Nov 2026.
   cluster-wide: talk to Gustavo first.
 - **Identity, RQ4** (to tackle last). All jobs run as one Deucalion account, and job folders hold
   artifact keys and service-account tokens while a pod runs. TC08 (user isolation) is not ported.
-- **The SSH key in Kubernetes.** The shadow logs in with a private key kept in a Secret, copied into every
-  shadow namespace. Use a key for this only, and ask whether Deucalion can restrict it
-  (`authorized_keys` options).
+- **The SSH key in Kubernetes.** The tunnel logs in with a private key kept in a Secret (no longer copied
+  into shadow namespaces). Use a key for this only, restricted in `authorized_keys` as the jobs' key is
+  (it may only forward).
 - **The thesis split with Gustavo** was left undefined at the 19 Nov meeting. This work is the
   architecture (plain Argo through interLink's reverse tunnel), with a measured comparison against the
   split executor. Agree on it explicitly.
@@ -119,8 +124,7 @@ Updated the evening of 25 Nov 2026.
 - **The virtual kubelet's certificate request** is approved by us. Check whether Ulisses gets an
   approver, which would make this unnecessary.
 - **Tests in parallel.** They run one after the other. They write to separate key prefixes, so they
-  could run at once, but cap the number: each running pod holds an SSH session and an `srun` on the login
-  node.
+  could run at once, but cap the number: each running pod holds an `sshd` session on the login node.
 - **ARM partitions** were not tried: images are built on the x86 login nodes, so an ARM run needs ARM
   images built elsewhere (or the mirror) and the plugin's arm64 binary.
 - **Housekeeping on Deucalion:** the old copy in `/projects/F202500007HPCVLABUPORTO/jcosta.up` (53 MB),

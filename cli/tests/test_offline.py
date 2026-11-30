@@ -61,19 +61,59 @@ def test_the_sidecars_files_with_the_image_mirror(tmp_path):
 
 
 def test_offload_with_and_without_the_mirror(tmp_path):
+    root = "/projects/EEHPC-DEV-2026D02-075/jcosta-trial"
     plain = offload.defaults(context(tmp_path, mirror=False))["spec"]["podMetadata"]["annotations"]
-    assert plain["slurm-job.vk.io/flags"] == "--account=testbed --partition=arm"
-    assert "interlink.eu/reverse-bind" not in plain
+    assert plain == {"slurm-job.vk.io/flags": "--account=testbed --partition=arm",
+                     "slurm-job.vk.io/pre-exec": f"source {root}/tunnel/pre-exec.sh"}
     mirror = offload.defaults(context(tmp_path, mirror=True))["spec"]["podMetadata"]["annotations"]
     assert mirror["slurm-job.vk.io/flags"] == "--account=testbed --partition=arm --exclusive"
-    assert mirror["interlink.eu/reverse-bind"] == "127.77.0.1"
-    assert "image-mirror.lisa-jcosta.svc.cluster.local:5000" in mirror["interlink.eu/reverse-forwards"]
+    # Nothing that would make interLink start a shadow pod per pod.
+    assert not [k for k in {**plain, **mirror} if k.startswith("interlink.eu/")]
+
+
+def test_the_tunnel_binds_a_socket_per_forward_from_the_cluster(tmp_path):
+    from lisa.components import tunnel
+    s = context(tmp_path, mirror=True).settings
+    config, deployment = tunnel.manifests(s)
+    pod = deployment["spec"]["template"]
+    (c,) = pod["spec"]["containers"]
+    env = {e["name"]: e["value"] for e in c["env"]}
+    assert env == {"LOGIN": "lisa@192.168.104.3", "SOCKETS": "/projects/EEHPC-DEV-2026D02-075/jcosta-trial/tunnel",
+                   "FORWARDS": "9000:global-storage.lisa-jcosta.svc.cluster.local:9000 "
+                               "6443:kubernetes.default.svc.cluster.local:443 "
+                               "5000:image-mirror.lisa-jcosta.svc.cluster.local:5000"}
+    assert deployment["metadata"]["namespace"] == "interlink-jcosta"         # where its credentials are
+    assert (deployment["spec"]["replicas"], deployment["spec"]["strategy"]) == (1, {"type": "Recreate"})
+    assert c["image"] == "ghcr.io/interlink-hq/interlink/ssh-tunnel:0.6.3"
+    assert config["data"]["tunnel.sh"].startswith("#!/bin/sh")
+    # A change of what it forwards restarts it.
+    stamp = pod["metadata"]["annotations"]["lisa-runner/configuration"]
+    other = tunnel.manifests(context(tmp_path, mirror=False).settings)[1]
+    assert other["spec"]["template"]["metadata"]["annotations"]["lisa-runner/configuration"] != stamp
+
+
+def test_the_jobs_end_of_the_tunnel(tmp_path):
+    from lisa.components import tunnel
+    ctx = context(tmp_path, mirror=False)
+    ctx.settings.home.state.mkdir(parents=True)
+    ctx.settings.home.known_hosts.write_text("192.168.104.3 ssh-ed25519 AAAAC3Nza\n")
+    files = sidecar.rendered(ctx)
+    env = dict(line.split("=", 1) for line in files["tunnel.env"].splitlines() if not line.startswith("#"))
+    assert env["LISA_LOGIN"] == env["LISA_HOST_KEY_ALIAS"] == "192.168.104.3"
+    assert env["LISA_PORTS"] == "'9000 6443'"
+    assert env["LISA_BIND"] == "''"                                    # each job derives its own
+    assert env["LISA_CHECK"] == "kubernetes.default.svc.cluster.local:6443"
+    assert "global-storage.lisa-jcosta global-storage kubernetes.default.svc.cluster.local" in env["LISA_ALIASES"]
+    assert files["known_hosts"] == "192.168.104.3 ssh-ed25519 AAAAC3Nza\n"
+    assert "HPC_LOGIN_INTERNAL=192.168.104.3" in files["hpc.env"]
+    with_mirror = tunnel.job_env(context(tmp_path, mirror=True).settings)
+    assert "LISA_BIND=127.77.0.1" in with_mirror and "LISA_PORTS='9000 6443 5000'" in with_mirror
 
 
 def test_the_report_shows_what_each_check_expected_and_got(tmp_path):
     ctx = context(tmp_path, mirror=False)
     t = suite.select(suite.load_all(), ["00"])[0]
-    pod = Pod("native-00-abc", "uid", "interlink-jcosta", SlurmJob("481", "arm", "cn", "COMPLETED"))
+    pod = Pod("native-00-abc", "uid", "interlink-jcosta", SlurmJob("481", "arm", "cn", "COMPLETED"), 2)
     outcome = Outcome("Succeeded", {}, [pod], "interlink-jcosta", "arm",
                       read={"tests/00/result.txt": "HELLO FROM THE GLOBAL STORAGE\n"}.get)
     good = TestRun(t, "native-00-abc", {"status": {"phase": "Succeeded"}}, 75, [pod], evaluate(t.expect, outcome))
@@ -86,10 +126,17 @@ def test_the_report_shows_what_each_check_expected_and_got(tmp_path):
     assert '| PASS | output tests/00/result.txt | contains "HELLO FROM THE GLOBAL STORAGE" | ' \
            '"HELLO FROM THE GLOBAL STORAGE" |' in report
     assert "| **FAIL** | output tests/00/result.txt |" in report and "no such object" in report
-    assert "| native-00-abc | 481 | arm | cn | COMPLETED |" in report
+    assert "| native-00-abc | 481 | arm | cn | COMPLETED | 2 s |" in report
     where = (out.path / "where.tsv").read_text().splitlines()[1].split("\t")
-    assert where == ["TC00", "native-00-abc", "interlink-jcosta", "481", "arm", "cn", "COMPLETED"]
+    assert where == ["TC00", "native-00-abc", "interlink-jcosta", "481", "arm", "cn", "COMPLETED", "2"]
     assert (out.path / "TC00" / "diag.txt").read_text() == "interLink's state"
+
+
+def test_how_long_each_job_waited_for_the_tunnel_is_read_from_its_log():
+    from lisa.testing.runner import tunnel_seconds
+    assert tunnel_seconds("== p / init\nlisa: tunnel ready after 2s (127.4.5.6, through ln01)\n") == 2
+    assert tunnel_seconds("interLink: reverse tunnel ready after 68s\n") == 68     # the per-pod tunnel's
+    assert tunnel_seconds("(no log: Not Found)\n") is None
 
 
 def test_the_mirror_reaches_ecr_and_the_private_registry(tmp_path):

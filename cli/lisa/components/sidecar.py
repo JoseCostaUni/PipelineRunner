@@ -4,7 +4,9 @@ Everything is filled in here, from the settings and from what the login node say
 'sync' copies it to HPC_PROJECT_ROOT/runner; hpc.sh only installs and runs it. Layout on the login node:
   runner/   hpc.sh, hpc.env (settings, without keys), and the files below as 'sync' left them
   sidecar/  the plugin, SlurmConfig.yaml, sidecar.log, the subPath fix, resources.sh, the job folders
-  sock/     the tunnel's socket folders (the plugin's SocketDirRoot)
+  sock/     each pod's private socket folder (the plugin's SocketDirRoot), where its job's tunnel ends
+  tunnel/   the tunnel's sockets, and what every job runs to reach them: pre-exec.sh, tunnel.env, relay.py,
+            the jobs' SSH key, the login node's host keys
   images/   images built beforehand (IMAGE_MIRROR=off)
 """
 import shlex
@@ -14,7 +16,7 @@ from .. import LisaError
 from ..context import Context
 from ..paths import HPC_SCRIPT, RUNNER
 from ..templates import render_text, render_yaml, to_yaml
-from . import global_storage
+from . import global_storage, tunnel
 
 
 @dataclass(frozen=True)
@@ -66,10 +68,15 @@ def rendered(ctx: Context) -> dict[str, str]:
         # What the compute-node probe tries to reach: none of it should answer on an offline node.
         "PROBE_URLS": " ".join([f"{'http' if s.gs_insecure else 'https'}://{gs}/minio/health/live",
                                 f"https://{api}/version", "https://quay.io", "https://pypi.org"]),
+        # The tunnel's end in the jobs: how they reach this login node, and from where its key may log in.
+        "HPC_LOGIN_HOST": s.hpc_login_host, "HPC_LOGIN_INTERNAL": s.hpc_login_internal,
+        "JOB_KEY_FROM": s.job_key_from,
     }
     hpc_env = "# Written by 'lisa sync' from " + s.source.name + " (no keys). Read by hpc.sh.\n" + "".join(
         f"{k}={shlex.quote(str(v))}\n" for k, v in env.items())
-    return {"SlurmConfig.yaml": to_yaml(config), f"{s.sidecar_unit}.service": unit, "hpc.env": hpc_env}
+    known = s.home.known_hosts.read_text() if s.home.known_hosts.exists() else ""
+    return {"SlurmConfig.yaml": to_yaml(config), f"{s.sidecar_unit}.service": unit, "hpc.env": hpc_env,
+            "tunnel.env": tunnel.job_env(s), "known_hosts": known}
 
 
 def sync(ctx: Context) -> None:
@@ -77,16 +84,20 @@ def sync(ctx: Context) -> None:
     s, login = ctx.settings, ctx.login
     s.require()
     dest = s.hpc_path("runner")
-    files = rendered(ctx)
-    r = login.run(f"mkdir -p {shlex.quote(dest)} && chmod 700 {shlex.quote(dest)}")
+    r = login.run(f"mkdir -p {shlex.quote(dest)} && chmod 700 {shlex.quote(dest)}")   # pins the host keys
     if not r.ok:
         raise LisaError(f"cannot create {dest} on the login node: {r.err.strip()}")
+    files = rendered(ctx)
+    if not files["known_hosts"].strip():
+        raise LisaError(f"no pinned host keys of {s.hpc_login_host} in {s.home.known_hosts}")
     login.put(f"{dest}/hpc.sh", path=HPC_SCRIPT, mode=0o755)
     login.put(f"{dest}/sbatch", path=RUNNER / "hpc/subpath-fix/sbatch", mode=0o755)
     login.put(f"{dest}/resources.sh", path=RUNNER / "hpc/resources.sh", mode=0o755)
+    login.put(f"{dest}/pre-exec.sh", path=RUNNER / "hpc/tunnel/pre-exec.sh", mode=0o644)
+    login.put(f"{dest}/relay.py", path=RUNNER / "hpc/tunnel/relay.py", mode=0o644)
     for name, text in files.items():
         login.put(f"{dest}/{name}", text=text, mode=0o600)
-    ctx.say(f"copied hpc.sh and the sidecar's files to {dest} on {s.hpc_login_host}")
+    ctx.say(f"copied hpc.sh, the sidecar's and the tunnel's files to {dest} on {s.hpc_login_host}")
 
 
 def hpc(ctx: Context, *args: str, check: bool = True) -> bool:

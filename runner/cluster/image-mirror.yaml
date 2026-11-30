@@ -1,6 +1,6 @@
 # The image mirror (IMAGE_MIRROR=on; 'lisa up' starts it, 'lisa mirror off' removes it): a registry in
 # ARGO_NAMESPACE, zot, which fetches images on demand from their registries and keeps them. A job reaches
-# it through the reverse tunnel, as image-mirror.<namespace>.svc.cluster.local:5000. Plain HTTP: it is
+# it through the tunnel, as image-mirror.<namespace>.svc.cluster.local:5000. Plain HTTP: it is
 # reached only inside the cluster and through the tunnel. Its data is in an emptyDir, lost when the pod
 # restarts (a cache: it fetches again).
 #

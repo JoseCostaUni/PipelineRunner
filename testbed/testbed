@@ -433,7 +433,8 @@ cmd_check() {
   expect_ok   L1 "login node reaches the internet" vroot login probe.sh internet
   expect_fail L2 "user lisa has no sudo on the login node" vlisa login probe.sh sudo
   expect_ok   L3 "ssh -L (local forwarding) is allowed for lisa" vlisa login probe.sh ssh-local
-  expect_fail L4 "ssh -R (remote forwarding) is refused for lisa" vlisa login probe.sh ssh-remote
+  expect_ok   L4 "ssh -R (remote forwarding) is allowed for lisa (as for our account on Deucalion since Nov 2026)" vlisa login probe.sh ssh-remote
+  expect_ok   L5 "ssh -R of a Unix socket is allowed for lisa (the shared tunnel)" vlisa login probe.sh ssh-remote-socket
 
   # --- compute node without internet
   vroot cn netmode.sh normal >/dev/null

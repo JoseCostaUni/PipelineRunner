@@ -35,6 +35,10 @@ case "$cmd" in
   epoch) date +%s;;
   ssh-local) ssh $SSHO -i "$KEY" -o ExitOnForwardFailure=yes -L 127.0.0.1:19998:localhost:22 lisa@localhost true && echo "ssh -L accepted";;
   ssh-remote) ssh $SSHO -i "$KEY" -o ExitOnForwardFailure=yes -R 127.0.0.1:19999:localhost:22 lisa@localhost true && echo "ssh -R accepted";;
+  ssh-remote-socket)
+    s="$HOME/.probe-remote.sock"; rm -f "$s"
+    ssh $SSHO -i "$KEY" -o ExitOnForwardFailure=yes -R "$s:localhost:22" lisa@localhost "sleep 1; test -S $s" \
+      && echo "ssh -R of a Unix socket accepted"; rc=$?; rm -f "$s"; exit "$rc";;
   sinfo) out="$(sinfo -h -o '%P %a %T %N')"; echo "$out"; echo "$out" | grep -Eq '^arm\*? up (idle|mixed|allocated)';;
   job-hostname) job 'hostname -s';;
   pull-sif) singularity pull --force "$SIF" "$IMG" >/dev/null 2>&1 && ls -l "$SIF";;

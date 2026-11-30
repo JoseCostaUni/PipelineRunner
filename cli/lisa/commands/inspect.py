@@ -1,10 +1,13 @@
-"""Looking without changing: check (both sides and a compute node), status, diag, a shell on the login node."""
+"""Looking without changing: check (both sides and a compute node), bench (each hop's bandwidth), status,
+diag, a shell on the login node."""
 import shutil
+import subprocess
+import time
 from datetime import UTC, datetime
 
 from .. import LisaError
 from ..adapters import web
-from ..components import argo, artifacts, global_storage, image_mirror, interlink, offload, sidecar
+from ..components import argo, artifacts, global_storage, image_mirror, interlink, offload, sidecar, tunnel
 from ..context import Context
 from .lifecycle import OLD_HOME, old_version_up
 
@@ -19,11 +22,53 @@ def check(ctx: Context) -> None:
     sidecar.sync(ctx)
     if not sidecar.hpc(ctx, "check", check=False):
         c.fail("the login node's checks (above)")
+    bound, why = tunnel.remote_forward(ctx)
+    c.check(bound, f"the login node's sshd lets {ctx.settings.hpc_user} bind a Unix socket with ssh -R (the tunnel)",
+            f"the login node's sshd does not let {ctx.settings.hpc_user} bind a Unix socket with ssh -R, which "
+            f"the tunnel needs (the site must allow remote forwarding for this user: AllowTcpForwarding yes or "
+            f"remote, and AllowStreamLocalForwarding not no): {why or 'no reason given'}")
     c.say(f"== a compute node of {ctx.settings.slurm_partition} (a short Slurm job)")
     if not sidecar.hpc(ctx, "probe", check=False):
         c.fail("the compute node probe (above)")
     if c.failed:
         raise LisaError("some checks failed: fix every FAIL above")
+
+
+def bench(ctx: Context, mib: int) -> None:
+    """Each hop's bandwidth on its own, mib MiB of zeros each way: this side <-> the login node over SSH (the
+    tunnel's hop), and the login node <-> a job through srun's stdin and stdout (Slurm's I/O forwarding, which
+    interLink's per-pod tunnel used, the path before the shared tunnel)."""
+    s = ctx.settings
+    ctx.say(f"== this side <-> {s.hpc_login_host} over SSH, {mib} MiB each way (the tunnel's hop over the WAN)")
+    up, down = _ssh_bandwidth(ctx, mib)
+    ctx.say(f"   {'to the login node:':22}{up:7.1f} MiB/s")
+    ctx.say(f"   {'from the login node:':22}{down:7.1f} MiB/s")
+    ctx.say(f"== the login node <-> a job of {s.slurm_partition} through srun's stdin and stdout")
+    if not sidecar.hpc(ctx, "bench", str(mib), check=False):
+        raise LisaError("the login node's part of the bench failed (above)")
+
+
+def _ssh_bandwidth(ctx: Context, mib: int) -> tuple[float, float]:
+    """MiB/s through one OpenSSH connection, each way (its set-up included, under a second)."""
+    base, chunk = ctx.login.openssh(), bytes(1 << 20)
+    t = time.monotonic()
+    p = subprocess.Popen(base + ["cat > /dev/null"], stdin=subprocess.PIPE)
+    try:
+        for _ in range(mib):
+            p.stdin.write(chunk)
+        p.stdin.close()
+    except BrokenPipeError:
+        pass
+    if p.wait() != 0:
+        raise LisaError("ssh to the login node failed while sending")
+    up = mib / (time.monotonic() - t)
+    t, n = time.monotonic(), 0
+    p = subprocess.Popen(base + [f"head -c {mib << 20} /dev/zero"], stdout=subprocess.PIPE)
+    while data := p.stdout.read(1 << 20):
+        n += len(data)
+    if p.wait() != 0 or n != mib << 20:
+        raise LisaError(f"ssh from the login node failed while receiving ({n} bytes)")
+    return up, mib / (time.monotonic() - t)
 
 
 def _kubernetes_side(ctx: Context) -> None:
@@ -101,6 +146,7 @@ def status(ctx: Context) -> None:
     say(f"   artifact repository endpoint: {artifacts.endpoint_in_use(ctx) or 'none'}")
     if s.image_mirror:
         say(f"   image mirror: {image_mirror.ready(ctx)}, {s.mirror_address} for the jobs")
+    say(f"   the tunnel ({s.node}/{tunnel.NAME}): {tunnel.state(ctx)}, sockets in {tunnel.folder(s)} on the login node")
     say(f"   offload: {offload.state(ctx) if argo.installed(ctx) else 'no Argo'}")
     say(f"== login node {s.hpc_login_host}:")
     for line in sidecar.status(ctx).splitlines():

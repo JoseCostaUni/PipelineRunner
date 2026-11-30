@@ -29,11 +29,27 @@ was for.
 | `20261125-132221` | **Deucalion**, `normal-x86` | image mirror on, with a registry token | **TC00, TC05 and TC12 pass with the mirror** (`cnx019`, `cnx148`, `cnx423`). TC13: ESA's image fetched with the token, then the job ran out of memory converting it (`ReqMem 256M`, `OUT_OF_MEMORY`), and hung until the 30-minute timeout. Fixed in the evening: with the mirror every job asks for its node's whole memory |
 | `20261125-150457` | **Deucalion**, `normal-x86` | image mirror on, a registry token, jobs with their node's whole memory | **TC13 passes** (2m50s, `cnx080`): ESA's private scanner image, fetched by the mirror with the token, converted and run on the compute node |
 | `20261125-165404` | **Deucalion**, `normal-x86` | CNES's stress pipeline, unchanged (TC21), mirror and token | **TC21 passes** (26m56s): `asterix.h5` (1 GiB, CNES's bytes) through ingest, one stress module, output and dispatch; 9 step pods on `cnx013`, `cnx087`, `cnx395`, `cnx396` |
+| `20261130-143421` | testbed, mirror on | per-pod tunnel (baseline, the code of tag `per-pod-tunnel`) | TC00 passes (2m10s). TC05: workflow and every output right (7m51s), but its "where" check fails: one job's record was gone from `squeue` (the testbed keeps no accounting, and with the mirror's `--exclusive` its four jobs ran one after another on the one node). Tunnel set-up per pod: 64, 64, 70, 22, 80 s |
+| `20261130-145003` | testbed, mirror on | **shared tunnel** | TC00 (1m20s) and TC05 (2m05s, 6/6) pass. Tunnel set-up: 1 s in each of the 5 pods |
+| `20261130-145426` | testbed, mirror on | **shared tunnel** | **12 of 12 pass** (TC00 to TC12 but TC08, TC13): 25 step pods, tunnel ready in 1 or 2 s in each; TC11 still `internet: blocked`. No process, hosts file or socket folder left on the compute node after |
+| `bench-20261130-145345` | testbed | `make bench`, 256 MiB | Ulisses ↔ login node over SSH: 299 MiB/s up, 388 MiB/s down. Login node ↔ job through `srun --overlap -u`: 246 MiB/s to the job, 84 MiB/s from it (VMs on one Mac: says nothing about Deucalion) |
 
 ## Time
 
-Each pod waits for its tunnel before its containers start: the shadow pod starts, logs in, waits for the
-job to run and starts the `sshd` in it. That took 68 to 84 s per pod on the testbed.
+**With the shared tunnel (since 30 Nov 2026)** a job connects to the tunnel in 1 to 2 s on the testbed,
+before its containers start (`tunnel ready` in `where.tsv`). The same tests on the same testbed an hour
+apart:
+
+| | per-pod tunnel (`20261130-143421`) | shared tunnel (`20261130-145003`) |
+|---|---|---|
+| TC00, one step | 2m10s; tunnel 64 s | 1m20s; tunnel 1 s |
+| TC05, three steps then one (one after another here: `--exclusive`, one node) | 7m51s; tunnels 64, 70, 22, 80 s | 2m05s; tunnels 1 s each |
+
+Not measured on Deucalion yet (open problems). What follows was measured with the per-pod tunnel.
+
+**With the per-pod tunnel (until 30 Nov 2026)** each pod waited for its own tunnel before its containers
+started: the shadow pod started, logged in, waited for the job to run and started the `sshd` in it. That
+took 68 to 84 s per pod on the testbed.
 - **Testbed:** short tests take about 1.5 minutes.
 - **Deucalion:** short tests took 2 to 3 minutes, including the queue of `normal-x86`. In the full run
   `20261125-013956`: one-step tests 2m08s to 2m38s; TC05 (three parallel steps, then one) 4m40s; TC06

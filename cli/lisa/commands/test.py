@@ -1,7 +1,7 @@
 """lisa test [NN ...]: run the tests in tests/ and check what they produced, in Argo and in the Global
 Storage, and where Slurm ran every step. The record goes to results/<run>/ (testing/report.py)."""
 from .. import LisaError
-from ..components import argo, artifacts, cnes, global_storage, interlink, offload, sidecar
+from ..components import argo, artifacts, cnes, global_storage, interlink, offload, sidecar, tunnel
 from ..context import Context
 from ..paths import RESULTS
 from ..testing import runner, suite
@@ -30,9 +30,9 @@ def test(ctx: Context, wanted: list[str], timeout: int = 1800) -> int:
                        for t in chosen if t.expect.needs and t.expect.needs not in have]
         chosen = [t for t in chosen if not t.expect.needs or t.expect.needs in have]
     out.save_config({p.name: p.read_text() for p in sorted(s.home.conf.glob("*.yaml"))}
-                    | {"login-node-status.txt": sidecar.status(ctx) + "\n"})
-    ctx.say(f"run {out.id}: {' '.join('TC' + t.id for t in chosen)}, interLink {interlink.version(ctx)} with the "
-            f"reverse tunnel, partition {s.slurm_partition} -> {out.path}")
+                    | {"login-node-status.txt": sidecar.status(ctx) + "\n", "tunnel.env": tunnel.job_env(s)})
+    ctx.say(f"run {out.id}: {' '.join('TC' + t.id for t in chosen)}, interLink {interlink.version(ctx)} through "
+            f"the shared tunnel, partition {s.slurm_partition} -> {out.path}")
     for skipped in out.skipped:
         ctx.say(f"skipped: {skipped}")
     runner.prepare(ctx, tests)
@@ -57,9 +57,11 @@ def test(ctx: Context, wanted: list[str], timeout: int = 1800) -> int:
 
 
 def _ready(ctx: Context) -> None:
-    """Both sides up, the artifact repository under the Service name, offload with the tunnel."""
+    """Both sides up, the tunnel up, the artifact repository under the Service name, offload with the tunnel."""
     if not interlink.version(ctx):
         raise LisaError("interLink is not up on this side: run 'make up'")
+    if not tunnel.ready(ctx):
+        raise LisaError(f"the tunnel is {tunnel.state(ctx)}: run 'make up' ('make diag' shows its log)")
     hs = sidecar.state(ctx)
     if hs != "on":
         raise LisaError(f"the sidecar on the login node is {hs}: run 'make up'")

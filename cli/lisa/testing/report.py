@@ -3,7 +3,8 @@
   report.md     for people: every test, every check with what it expected and what it got (an
                 artifact's actual content too), and where each step ran
   results.json  the same, for programs
-  where.tsv     every step pod: its Kubernetes node, Slurm job, partition, compute node and state
+  where.tsv     every step pod: its Kubernetes node, Slurm job, partition, compute node and state, and how
+                long its job waited for the tunnel
   config/       both sides' configuration as the run started
   TC<NN>/       workflow.yaml (as submitted), workflow.json (as it ended), logs.txt (each container's
                 output), diag.txt (interLink's state, when the test failed)
@@ -68,12 +69,12 @@ class RunFolder:
         return sorted({j.partition for j in jobs}), sorted({j.nodes for j in jobs})
 
     def _where(self) -> str:
-        rows = ["test\tpod\tkubernetes node\tslurm job\tpartition\tcompute node\tslurm state"]
+        rows = ["test\tpod\tkubernetes node\tslurm job\tpartition\tcompute node\tslurm state\ttunnel ready (s)"]
         for r in self.runs:
             for p in r.pods:
                 j = p.slurm
                 slurm = [j.id, j.partition, j.nodes, j.state] if j else ["no Slurm record", "", "", ""]
-                rows.append("\t".join([f"TC{r.test.id}", p.name, p.node, *slurm]))
+                rows.append("\t".join([f"TC{r.test.id}", p.name, p.node, *slurm, _seconds(p.tunnel)]))
         return "\n".join(rows) + "\n"
 
     def _json(self) -> dict:
@@ -82,8 +83,8 @@ class RunFolder:
                 "tests": [{"test": r.test.title, "passed": r.passed, "phase": r.phase, "seconds": r.seconds,
                            "workflow": r.workflow_name, "error": r.error, "message": r.message,
                            "checks": [asdict(c) for c in r.checks],
-                           "pods": [{"name": p.name, "node": p.node, "slurm": asdict(p.slurm) if p.slurm else None}
-                                    for p in r.pods]} for r in self.runs]}
+                           "pods": [{"name": p.name, "node": p.node, "slurm": asdict(p.slurm) if p.slurm else None,
+                                     "tunnel_ready_seconds": p.tunnel} for p in r.pods]} for r in self.runs]}
 
     def _markdown(self) -> str:
         s = self.ctx.settings
@@ -109,14 +110,19 @@ class RunFolder:
             out += [f"| {'PASS' if c.passed else '**FAIL**'} | {c.kind} {_cell(c.what)} | {_cell(c.expected)} | "
                     f"{_cell(c.got)} |" for c in r.checks]
             if r.pods:
-                out += ["", "| Step pod | Slurm job | Partition | Compute node | Slurm state |",
-                        "|---|---|---|---|---|"]
+                out += ["", "| Step pod | Slurm job | Partition | Compute node | Slurm state | Tunnel ready |",
+                        "|---|---|---|---|---|---|"]
                 for p in r.pods:
                     j = p.slurm
                     cells = [j.id, j.partition, j.nodes, j.state] if j else ["no Slurm record", "", "", ""]
-                    out.append(f"| {p.name} | {' | '.join(cells)} |")
+                    ready = f"{p.tunnel} s" if p.tunnel is not None else "not in its log"
+                    out.append(f"| {p.name} | {' | '.join(cells)} | {ready} |")
         return "\n".join(out) + "\n"
 
 
 def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _seconds(value: int | None) -> str:
+    return "" if value is None else str(value)

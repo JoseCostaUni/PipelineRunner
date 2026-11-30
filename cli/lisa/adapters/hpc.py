@@ -3,7 +3,7 @@ is cli/hpc.sh).
 
 Commands run in a login shell (bash -l), so Slurm and Singularity are on the PATH as in an interactive
 session. The login node's host keys are pinned on first contact (ssh-keyscan) into a file of ours, and
-every later connection, the shadow pods' too, is checked strictly against it.
+every later connection, the tunnel's and the jobs' too, is checked strictly against it.
 """
 import os
 import shlex
@@ -125,6 +125,16 @@ class LoginNode:
             sftp.posix_rename(remote + ".part", remote)
         finally:
             sftp.close()
+
+    # --- OpenSSH's client --------------------------------------------------------------------------
+    def openssh(self, *options: str) -> list[str]:
+        """The command line of OpenSSH's ssh to the login node, ending with the target (append the remote
+        command): for what paramiko does not do, or slowly (forwarding Unix sockets, bulk copies). Checked
+        against the same pinned host keys."""
+        self._client()                                  # pins the host keys on first contact
+        return ["ssh", "-i", str(self.key), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                "-o", f"UserKnownHostsFile={self.known_hosts}", "-o", "StrictHostKeyChecking=yes",
+                "-o", "LogLevel=ERROR", *options, self.target]
 
     # --- an interactive shell ---------------------------------------------------------------------
     def shell(self, folder: str) -> None:
