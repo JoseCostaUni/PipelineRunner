@@ -20,6 +20,38 @@ on 30 Nov 2026, one SSH connection for every job.
 
 ---
 
+## 2026-11-30 (evening): the diagrams redrawn for the shared tunnel; the next steps as plans
+
+**Why.** The user did not see from the diagrams what is still used (the relay) and what is gone (the
+shadow pod, `srun --overlap`, the sshd in the job), and asked for the next steps in enough detail to be
+implemented as written.
+
+**What changed** (docs only).
+- **`docs/diagrams/architecture`:** the same drawing, logos and layout, with the shared tunnel: the
+  tunnel's pod on Ulisses (made once, by `make up`) with its forwards to MinIO, the API and the mirror; its
+  SSH connection to the login node, where its sockets are; each job's `ssh -L` to them over Deucalion's
+  network ("not through Slurm"); in the job, the `ssh -L` and interLink's relay, both started by the
+  pre-exec. Gone: the shadow pod, its `srun --overlap` session, the sshd in the job, `srun`'s
+  stdin/stdout.
+- **`docs/diagrams/data-lifecycle`:** the transfer rates of 30 Nov, the tunnel set up once, and why large
+  data must stay in the HPC site (the link's ceiling, about 98 MiB/s).
+- **`docs/diagrams/tc21-time`:** the 30 Nov run under the 25 Nov one, to the same scale (3.2 px per
+  second), from the runs' own records.
+- **What the tunnel and the relay are,** said in the drawing and in `docs/architecture.md` (2.1), as the
+  user had not seen it from the icons: the tunnel is a pod (Deployment `lisa-tunnel`, running `ssh -R`);
+  the relay is interLink's Python program (its `reverse-relay.py`, run by `python3` in each job), the same
+  one as before 30 Nov, when interLink's own pre-exec started it.
+- The PNGs were exported with Excalidraw's own export (version 0.18.0, in a headless browser, at 2x, the
+  scene embedded), so they open again in Excalidraw as before; the scenes were edited by element, keeping
+  their ids and format, so their diffs show only what changed.
+- **`docs/open-problems.md`, "Next steps":** rewritten as plans, each with why (the measurements), the
+  design, the work file by file, how to verify, and what to ask a site: offload per step (bookkeeping
+  steps in the cluster), the 25 s a step spends in its job before working, the runner's folder on the
+  site's parallel file system, Argo's and interLink's fixed costs, the data inside the HPC site, cleaning
+  the code (about eight files instead of thirty), then the items already open.
+
+---
+
 ## 2026-11-30 (later): the shared tunnel on Deucalion; the login node's address for the jobs; `make bench` in parallel
 
 **First `make check` on Deucalion with the shared tunnel** (`results/check-20261130-153557.txt` on
@@ -56,6 +88,29 @@ and 97 MiB/s; ln01 ↔ a job through `srun` 107 and 108 MiB/s. So Slurm's I/O fo
 the narrow part: two hops in series were (42 to 73 MiB/s before), and now the Ulisses ↔ ln01 link is the
 ceiling, about 98 MiB/s, that every byte still crosses. Whether that is the link or one SSH connection
 decides whether several tunnels would help, hence the parallel test.
+
+**The parallel test on Deucalion** (`bench-20261130-164855`, 1 GiB each way, 4 connections of 256 MiB):
+
+| Ulisses ↔ ln01 over SSH | to ln01 | from ln01 |
+|---|---|---|
+| one connection | 99.1 MiB/s | 96.8 MiB/s |
+| 4 connections at once, in all | 95.3 MiB/s | 94.3 MiB/s |
+| ln01 ↔ a job through `srun` (`cnx380`) | 107.4 MiB/s | 106.2 MiB/s |
+
+Four connections carry what one does (1.0 times, both ways), so the limit is not one SSH connection (its
+cipher's CPU, its TCP window) but the path between Ulisses and Deucalion, about 97 to 99 MiB/s (some 830
+Mbit/s) whatever the number of connections. It agrees with the first run (99 and 97 MiB/s). Not known: where
+on the path the limit is (Ulisses's network interface, FEUP's uplink, the network between FEUP and
+Deucalion, or ln01's); a 1 Gbit/s link somewhere would fit, but nothing here shows which.
+
+**What it means.**
+- More tunnels in parallel would not carry more: the one shared tunnel is not the bottleneck for data.
+- Bypassing Slurm's I/O forwarding helped because it removed a hop in series, not because `srun` was
+  slow on its own (107 MiB/s, about the link's speed): the per-pod tunnel put both hops, and an SSH layer
+  inside the job, one after the other (42 to 73 MiB/s in TC21); the shared tunnel has one fewer (64 to 83).
+- The ceiling for data that crosses between Ulisses and Deucalion is about 98 MiB/s: about 3 minutes for
+  each crossing of 16 GiB, about 85 minutes for 500 GB. No tunnel design goes past the link it runs over;
+  for large data, the transfers that matter have to stay inside Deucalion (open problems, next step 1).
 
 **Evidence.** `make unit`: 188 passed (new: the bench's connections against a local shell, its verdict).
 
@@ -154,8 +209,7 @@ the tag `per-pod-tunnel` (TC21's 25 Nov run is its measurement on Deucalion).
   Deployment, the jobs' `tunnel.env`, the tunnel's time read from a pod's log).
 
 **Not done yet:** Deucalion (`make check`, `make bench`, the suite, TC21 against `20261125-165404`, then
-`obelix.h5`). The architecture diagram (`docs/diagrams/architecture.excalidraw`) still draws the shadow
-pod and `srun --overlap`: to redraw by hand.
+`obelix.h5`).
 
 ## 2026-11-26: the architecture diagram corrected, with logos
 

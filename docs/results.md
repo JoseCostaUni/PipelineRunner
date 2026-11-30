@@ -32,6 +32,8 @@ was for.
 | `20261130-143421` | testbed, mirror on | per-pod tunnel (baseline, the code of tag `per-pod-tunnel`) | TC00 passes (2m10s). TC05: workflow and every output right (7m51s), but its "where" check fails: one job's record was gone from `squeue` (the testbed keeps no accounting, and with the mirror's `--exclusive` its four jobs ran one after another on the one node). Tunnel set-up per pod: 64, 64, 70, 22, 80 s |
 | `20261130-145003` | testbed, mirror on | **shared tunnel** | TC00 (1m20s) and TC05 (2m05s, 6/6) pass. Tunnel set-up: 1 s in each of the 5 pods |
 | `20261130-145426` | testbed, mirror on | **shared tunnel** | **12 of 12 pass** (TC00 to TC12 but TC08, TC13): 25 step pods, tunnel ready in 1 or 2 s in each; TC11 still `internet: blocked`. No process, hosts file or socket folder left on the compute node after |
+| `20261130-160109` | **Deucalion**, `normal-x86` | **shared tunnel**; CNES's stress pipeline, unchanged (TC21), mirror and token | **TC21 passes in 13m43s** (26m52s with the per-pod tunnel, `20261125-165404`). Tunnel set-up 1 to 2 s in each of the 9 pods (69 to 99 s before); the jobs reach ln01 at 10.12.0.1. Nodes `cnx055`, `cnx122`, `cnx166`, `cnx168`, `cnx230`, `cnx486` |
+| `bench-20261130-163551`, `bench-20261130-164855` | **Deucalion** | `make bench`, 1 GiB | Ulisses ↔ ln01 over one SSH connection 99 and 97 MiB/s, and 95 and 94 MiB/s in all through 4 at once: the limit is the link, not one connection. ln01 ↔ a job through `srun` 107 and 106 MiB/s |
 | `bench-20261130-145345` | testbed | `make bench`, 256 MiB | Ulisses ↔ login node over SSH: 299 MiB/s up, 388 MiB/s down. Login node ↔ job through `srun --overlap -u`: 246 MiB/s to the job, 84 MiB/s from it (VMs on one Mac: says nothing about Deucalion) |
 
 ## Time
@@ -45,7 +47,34 @@ apart:
 | TC00, one step | 2m10s; tunnel 64 s | 1m20s; tunnel 1 s |
 | TC05, three steps then one (one after another here: `--exclusive`, one node) | 7m51s; tunnels 64, 70, 22, 80 s | 2m05s; tunnels 1 s each |
 
-Not measured on Deucalion yet (open problems). What follows was measured with the per-pod tunnel.
+### TC21 on Deucalion, per-pod tunnel against shared tunnel
+
+The same test (1 GiB, nine pods one after the other), `20261125-165404` against `20261130-160109`, each pod's
+time split with Argo's record, Slurm's record (`sacct`) and the containers' logs:
+
+| | per-pod tunnel | shared tunnel |
+|---|---|---|
+| Tunnel set-up, 9 pods | 784 s (69 to 99 s each) | 11 s (1 to 2 s each) |
+| The rest of the time in the jobs | 584 s | 570 s |
+| A job's end reaching Argo (interLink: 5 s polling, 10 s cache) | 136 s | 131 s |
+| Argo between steps (10 s each) | 75 s | 90 s |
+| Pod created → Slurm job running | 33 s | 21 s |
+| **Total** | **26m52s** | **13m43s** |
+
+What the shared tunnel removed is the set-up; nothing else in a step depended on it. Each step still costs
+about 50 s that is neither data nor work: about 25 s in the job even for a step that does nothing (the init
+container 17 s), 11 to 19 s for interLink to report the job's end, 10 s of Argo. Transfers got faster
+(rclone 51 to 55 → 64 MiB/s; Argo's stage-out 42 → 83 MiB/s; the final output 73 → 83 MiB/s), about a
+minute and a half in all, which one step's own write of 1 GiB to its emptyDir on `/home` (NFS) took back
+that day (8.9 MB/s against 31 MB/s: 114 s; `output-file-creation` took 187 s in both runs).
+
+**The link is the ceiling for data** (`make bench`): Ulisses ↔ ln01 carries 97 to 99 MiB/s through one SSH
+connection and no more through four at once, and ln01 ↔ a job through `srun` 106 to 108 MiB/s. Slurm's I/O
+forwarding was not slow on its own; the per-pod tunnel put it and the link (and an SSH layer in the job) in
+series. Any data that crosses between Ulisses and Deucalion is bounded by about 98 MiB/s: about 85 minutes
+for each crossing of 500 GB.
+
+What follows was measured with the per-pod tunnel.
 
 **With the per-pod tunnel (until 30 Nov 2026)** each pod waited for its own tunnel before its containers
 started: the shadow pod started, logged in, waited for the job to run and started the `sshd` in it. That
@@ -58,7 +87,7 @@ took 68 to 84 s per pod on the testbed.
 
 ### Through the tunnel, on Deucalion (TC21, run `20261125-165404`)
 
-![Where TC21's 27 minutes went](diagrams/tc21-time.png)
+![TC21 pod by pod: a tunnel per pod (27 minutes), then one shared tunnel (14)](diagrams/tc21-time.png)
 
 One run, 1 GiB at each step, one pod at a time; read from the containers' own logs (Argo's executor,
 rclone) and Argo's record of each step:

@@ -84,6 +84,18 @@ flowchart LR
 - **The Global Storage:** an S3 endpoint Ulisses reaches, or a MinIO of ours in the cluster
   (`GS_ENDPOINT=cluster`). The jobs reach it through the tunnel either way.
 
+**The tunnel and the relay, what each one is** (the drawing marks them with the pod icon and the Python
+logo):
+- **The tunnel is a pod:** one Kubernetes pod in the cluster (Deployment `lisa-tunnel`, one replica), whose
+  only process is OpenSSH's `ssh -R` to the login node. One for every job, started by `make up`.
+  *Before (per-pod tunnel):* also pods, but one per offloaded pod: the shadow pods interLink's virtual
+  kubelet made in a namespace of their own.
+- **The relay is a Python program, and interLink's:** its `reverse-relay.py` from interLink 0.6.3, vendored
+  unchanged as `runner/hpc/tunnel/relay.py`, which each job runs with `python3` on the compute node.
+  *Before:* the same program, which interLink's virtual kubelet put in each pod's pre-exec; now our pre-exec
+  starts it. What changed is what is behind it: the job's own `ssh -L` to the login node, instead of an
+  `sshd` that a shadow pod started in the job with `srun --overlap`.
+
 ### 2.2 How one pod runs
 
 ```mermaid
