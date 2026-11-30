@@ -1,0 +1,55 @@
+# The shared tunnel, its end in the cluster ('lisa up' starts it, 'lisa down' removes it): one ssh connection
+# to the login node for every job (tunnel.sh, which lisa puts in the ConfigMap below). In the virtual node's
+# namespace, with the credentials of credentials.yaml, and interLink's ssh-tunnel image (OpenSSH's client on
+# Debian), the one its shadow pods used.
+#
+# One replica, replaced with Recreate: two at once would compete for the same sockets on the login node.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lisa-tunnel
+  namespace: ${namespace}
+  labels: {app: lisa-tunnel, app.kubernetes.io/managed-by: lisa-runner}
+data:
+  tunnel.sh: ""
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lisa-tunnel
+  namespace: ${namespace}
+  labels: {app: lisa-tunnel, app.kubernetes.io/managed-by: lisa-runner}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: lisa-tunnel}}
+  template:
+    metadata:
+      labels: {app: lisa-tunnel}
+      # A hash of tunnel.sh and the forwards: lisa sets it, so a change restarts the tunnel.
+      annotations: {lisa-runner/configuration: ""}
+    spec:
+      containers:
+      - name: tunnel
+        image: ${image}
+        imagePullPolicy: IfNotPresent
+        command: [/bin/sh, /lisa/tunnel/tunnel.sh]
+        env:
+        - {name: LOGIN, value: "${login}"}
+        - {name: SOCKETS, value: "${sockets}"}
+        - {name: FORWARDS, value: "${forwards}"}
+        readinessProbe:
+          exec: {command: [/bin/sh, /lisa/tunnel/tunnel.sh, ready]}
+          periodSeconds: 5
+        resources: {requests: {cpu: 100m, memory: 64Mi}}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: script, mountPath: /lisa/tunnel, readOnly: true}
+        - {name: key, mountPath: /lisa/ssh, readOnly: true}
+        - {name: known-hosts, mountPath: /lisa/known-hosts, readOnly: true}
+      volumes:
+      - {name: script, configMap: {name: lisa-tunnel}}
+      - {name: key, secret: {secretName: lisa-hpc-ssh-key, defaultMode: 0400}}
+      - {name: known-hosts, configMap: {name: lisa-hpc-known-hosts}}
