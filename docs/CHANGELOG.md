@@ -20,6 +20,47 @@ on 30 Nov 2026, one SSH connection for every job.
 
 ---
 
+## 2026-11-30 (later): the shared tunnel on Deucalion; the login node's address for the jobs; `make bench` in parallel
+
+**First `make check` on Deucalion with the shared tunnel** (`results/check-20261130-153557.txt` on
+Ulisses). `ssh -R` of a Unix socket on ln01: PASS. The compute-node probe (`cnx214`, 10.12.1.214) failed:
+on a compute node `ln01` resolves to ln01's public address, 194.210.49.1, which it has no route to, so
+its sshd did not answer. The jobs must use an internal address of ln01 itself (the tunnel's sockets are only
+there), and the address Isabel tested (10.1.0.2) was not known to be ln01's.
+
+**What changed.**
+- **The probe lists the login node's own addresses** (`hostname -I` on it, IPv4) and tries port 22 on each
+  from the compute node; when `HPC_LOGIN_INTERNAL` does not answer, it names those that do. On Deucalion
+  that gave **10.12.0.1**, which the jobs then used.
+- **`settings/deucalion.env.example`:** `HPC_LOGIN_INTERNAL` empty with why (no longer `ln01`), and
+  `JOB_KEY_FROM=10.*` (normal-x86 nodes are 10.12.x.x).
+- **`make bench` in parallel:** after one SSH connection, the same MiB through `STREAMS` connections at
+  once (default 4), and which is the limit: one connection (several tunnels would help) or the link (they
+  would not). On the testbed four carry less than one: its login VM has one CPU.
+
+**Why the parallel test.** TC21 on Deucalion with the shared tunnel (`20261130-160109`): **passed, 13m43s**
+against 26m52s with the per-pod tunnel (`20261125-165404`). Per pod (Argo's record, Slurm's, and the
+containers' logs):
+- the tunnel's set-up went from 784 s in all (69 to 99 s per pod) to 11 s (1 to 2 s per pod);
+- the rest of the time in the jobs did not move: 584 s against 570 s;
+- nor did what is outside them: interLink reports a job's end 11 to 19 s after it (its virtual kubelet
+  polls every 5 s, the plugin answers from a 10 s cache; both fixed in their code), Argo waits 10 s between
+  steps, Slurm starts a job in 2 to 4 s;
+- transfers through the tunnel got faster: rclone 51 to 55 → 64 MiB/s, Argo's stage-out of the module's
+  output 42 → 83 MiB/s, the final output 73 → 83 MiB/s. At 1 GiB that is about a minute and a half, and
+  one step's own write of 1 GiB to its emptyDir on `/home` (NFS) went from 31 MB/s to 8.9 MB/s that day
+  (114 s), which took it back: `output-file-creation` took 187 s in both runs.
+
+Then `make bench` on Deucalion (`bench-20261130-163551`, 1 GiB): Ulisses ↔ ln01 over one SSH connection 99
+and 97 MiB/s; ln01 ↔ a job through `srun` 107 and 108 MiB/s. So Slurm's I/O forwarding on its own was not
+the narrow part: two hops in series were (42 to 73 MiB/s before), and now the Ulisses ↔ ln01 link is the
+ceiling, about 98 MiB/s, that every byte still crosses. Whether that is the link or one SSH connection
+decides whether several tunnels would help, hence the parallel test.
+
+**Evidence.** `make unit`: 188 passed (new: the bench's connections against a local shell, its verdict).
+
+---
+
 ## 2026-11-30: one shared tunnel, and the data off Slurm's I/O forwarding (branch `feature/single-tunnel-and-slurm-bypass`)
 
 **Problem.** TC21 on Deucalion (`20261125-165404`) took 27 minutes for 1 GiB. 13 of them were the tunnel

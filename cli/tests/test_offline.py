@@ -272,3 +272,20 @@ def test_progress_shows_each_step_with_its_slurm_job():
     assert "16:40:00     2m05s  Succeeded  compute-references  (Slurm 2271070 COMPLETED on cnx081)" in lines[1]
     assert lines[2].endswith("stress(0:0)  (no Slurm job yet)") and "..." in lines[2]
     assert len(lines) == 3                    # only pods, not the DAG
+
+
+def test_bench_moves_every_byte_through_each_connection():
+    """With a local shell standing in for ssh: n connections at once, each sending and receiving its share."""
+    from lisa.commands.inspect import ssh_streams
+    for n in (1, 4):
+        up, down = ssh_streams(["sh", "-c"], 64, n)
+        assert up > 0 and down > 0
+    with pytest.raises(Exception, match="ssh failed while sending to the login node"):
+        ssh_streams(["sh", "-c", "exit 3"], 8, 2)          # the far end fails: said, not taken as a rate
+
+
+def test_bench_says_whether_one_connection_or_the_link_is_the_limit():
+    from lisa.commands.inspect import verdict
+    assert "the limit is the link" in verdict((98.0, 97.0), (101.0, 99.0), 4)          # as one connection
+    assert "per connection" in verdict((98.0, 97.0), (310.0, 280.0), 4)
+    assert "3.2 times one to the login node" in verdict((98.0, 97.0), (310.0, 280.0), 4)

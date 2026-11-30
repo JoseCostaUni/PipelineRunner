@@ -49,6 +49,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
             c.add_argument("run", nargs="?", help="a folder in results/ (default: the last run)")
         elif name == "bench":
             c.add_argument("mib", nargs="?", type=int, default=1024, help="MiB each way (default: 1024)")
+            c.add_argument("--streams", type=int, default=4,
+                           help="SSH connections at once in the parallel test, sharing the MiB (default: 4)")
         elif name == "cnes":
             c.add_argument("inputs", nargs="*", help="stress-test inputs to provide: idefix, asterix, obelix")
         elif name in ("minio", "mirror"):
@@ -65,7 +67,7 @@ def run(ctx: Context, a: argparse.Namespace) -> int:
         case "check":
             inspect.check(ctx)
         case "bench":
-            inspect.bench(ctx, a.mib)
+            inspect.bench(ctx, a.mib, a.streams)
         case "status" | "diag" | "login" | "progress":
             getattr(inspect, a.command)(ctx)
         case "test":

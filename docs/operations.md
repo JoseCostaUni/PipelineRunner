@@ -87,9 +87,13 @@ Python dependencies into `.venv` (Python 3.11, Ulisses's own).
   forward to a Unix socket. It prints the node's address, for `JOB_KEY_FROM`. Keep this output: it shows
   that the partition really has no network.
 
-**`make bench [MIB=1024]`** measures each hop on its own, both ways: Ulisses to the login node over one
-SSH connection (the tunnel's hop), and the login node to a job through `srun`'s stdin and stdout (Slurm's
-I/O forwarding, the per-pod tunnel's path). Kept in `results/bench-<time>.txt`.
+**`make bench [MIB=1024] [STREAMS=4]`** measures each hop on its own, both ways: Ulisses to the login
+node over one SSH connection (the tunnel's hop), then the same MiB over `STREAMS` connections at once, and
+the login node to a job through `srun`'s stdin and stdout (Slurm's I/O forwarding, the per-pod tunnel's
+path). The tunnel is one SSH connection for every job: if several connections carry clearly more than one
+(a third or more), its limit is per connection (one CPU for the cipher, one TCP window) and several
+tunnels would help; if not, the limit is the link, or something all connections share (on the testbed,
+the login VM's one CPU). It says which. Kept in `results/bench-<time>.txt`.
 
 **`make up`** prints each step and stops at the first that fails; every step can be repeated:
 1. offload off, so no new pod goes to the HPC side while things change;

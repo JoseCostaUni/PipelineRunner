@@ -3,6 +3,7 @@ diag, a shell on the login node."""
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 from .. import LisaError
@@ -34,41 +35,69 @@ def check(ctx: Context) -> None:
         raise LisaError("some checks failed: fix every FAIL above")
 
 
-def bench(ctx: Context, mib: int) -> None:
+def bench(ctx: Context, mib: int, streams: int = 4) -> None:
     """Each hop's bandwidth on its own, mib MiB of zeros each way: this side <-> the login node over SSH (the
-    tunnel's hop), and the login node <-> a job through srun's stdin and stdout (Slurm's I/O forwarding, which
-    interLink's per-pod tunnel used, the path before the shared tunnel)."""
+    tunnel's hop), through one connection and through several at once, and the login node <-> a job through
+    srun's stdin and stdout (Slurm's I/O forwarding, which interLink's per-pod tunnel used)."""
     s = ctx.settings
+    if streams < 2 or mib < streams:
+        raise LisaError(f"bench needs 2 streams or more, and at least 1 MiB for each (got {streams} for {mib} MiB)")
     ctx.say(f"== this side <-> {s.hpc_login_host} over SSH, {mib} MiB each way (the tunnel's hop over the WAN)")
-    up, down = _ssh_bandwidth(ctx, mib)
-    ctx.say(f"   {'to the login node:':22}{up:7.1f} MiB/s")
-    ctx.say(f"   {'from the login node:':22}{down:7.1f} MiB/s")
+    one = ssh_streams(ctx.login.openssh(), mib, 1)
+    ctx.say(f"   {'one connection:':26}{one[0]:7.1f} MiB/s to the login node, {one[1]:7.1f} from it")
+    many = ssh_streams(ctx.login.openssh(), mib, streams)
+    ctx.say(f"   {f'{streams} connections at once:':26}{many[0]:7.1f} MiB/s to the login node, {many[1]:7.1f} from it "
+            f"(in all, {mib // streams} MiB each)")
+    ctx.say("   " + verdict(one, many, streams))
     ctx.say(f"== the login node <-> a job of {s.slurm_partition} through srun's stdin and stdout")
     if not sidecar.hpc(ctx, "bench", str(mib), check=False):
         raise LisaError("the login node's part of the bench failed (above)")
 
 
-def _ssh_bandwidth(ctx: Context, mib: int) -> tuple[float, float]:
-    """MiB/s through one OpenSSH connection, each way (its set-up included, under a second)."""
-    base, chunk = ctx.login.openssh(), bytes(1 << 20)
-    t = time.monotonic()
-    p = subprocess.Popen(base + ["cat > /dev/null"], stdin=subprocess.PIPE)
-    try:
-        for _ in range(mib):
-            p.stdin.write(chunk)
-        p.stdin.close()
-    except BrokenPipeError:
-        pass
-    if p.wait() != 0:
-        raise LisaError("ssh to the login node failed while sending")
-    up = mib / (time.monotonic() - t)
-    t, n = time.monotonic(), 0
-    p = subprocess.Popen(base + [f"head -c {mib << 20} /dev/zero"], stdout=subprocess.PIPE)
-    while data := p.stdout.read(1 << 20):
-        n += len(data)
-    if p.wait() != 0 or n != mib << 20:
-        raise LisaError(f"ssh from the login node failed while receiving ({n} bytes)")
-    return up, mib / (time.monotonic() - t)
+def ssh_streams(command: list[str], mib: int, n: int) -> tuple[float, float]:
+    """MiB/s in all through n connections at once, mib MiB in all each way (mib // n each): sending, then
+    receiving. command runs a shell command on the far end (OpenSSH's ssh to the login node, ending with the
+    target). The connections' set-up is included, under a second."""
+    share = mib // n
+
+    def send() -> bool:
+        p = subprocess.Popen(command + ["cat > /dev/null"], stdin=subprocess.PIPE)
+        chunk = bytes(1 << 20)
+        try:
+            for _ in range(share):
+                p.stdin.write(chunk)
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        return p.wait() == 0
+
+    def receive() -> bool:
+        p = subprocess.Popen(command + [f"head -c {share << 20} /dev/zero"], stdout=subprocess.PIPE)
+        got = 0
+        while data := p.stdout.read(1 << 20):
+            got += len(data)
+        return p.wait() == 0 and got == share << 20
+
+    rates = []
+    for what, fn in (("sending to", send), ("receiving from", receive)):
+        t = time.monotonic()
+        with ThreadPoolExecutor(n) as pool:
+            ok = list(pool.map(lambda _: fn(), range(n)))
+        if not all(ok):
+            raise LisaError(f"ssh failed while {what} the login node ({ok.count(False)} of {n} connections)")
+        rates.append(share * n / (time.monotonic() - t))
+    return rates[0], rates[1]
+
+
+def verdict(one: tuple[float, float], many: tuple[float, float], n: int) -> str:
+    """What one connection against n at once says: the tunnel is one SSH connection for every job, so if n
+    carry clearly more (a third or more), its limit is per connection (one CPU for its cipher, one TCP
+    window) and several tunnels would carry more; if not, it is the link, which no tunnel goes past."""
+    up, down = (m / o for m, o in zip(many, one))
+    said = f"-> {n} connections carry {up:.1f} times one to the login node, {down:.1f} times from it: "
+    if max(up, down) >= 1.33:
+        return said + "the limit is per connection, and several tunnels in parallel would carry more"
+    return said + "the limit is the link (or something all connections share): more tunnels would not help"
 
 
 def _kubernetes_side(ctx: Context) -> None:

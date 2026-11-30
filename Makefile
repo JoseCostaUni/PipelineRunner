@@ -37,8 +37,8 @@ setup: uv ## Once: Argo if missing, the MinIO, interLink, the sidecar on the log
 check: uv ## Read-only checks of both sides and a compute node (output kept in results/)
 	$(LISA) check
 
-bench: uv ## Each hop's bandwidth on its own: Ulisses <-> login node, login node <-> a job through srun (MIB=1024)
-	$(LISA) bench $(MIB)
+bench: uv ## Each hop's bandwidth: Ulisses <-> login node (one SSH connection, then STREAMS=4 at once), login node <-> a job through srun (MIB=1024)
+	$(LISA) bench $(MIB) $(if $(STREAMS),--streams $(STREAMS))
 
 up: uv ## Both sides up: sidecar, interLink, the tunnel, artifacts, offload
 	$(LISA) up
