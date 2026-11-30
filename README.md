@@ -83,6 +83,7 @@ On the Mac, the same on the testbed: `make testbed-init`, then `make testbed-tes
 | `reverse-interlink-0.6.3` | The reverse tunnel only, with the bash deploy scripts (`deploy/deucalion`) |
 | `before-restructure` | The last commit before the restructure into `runner/`, `cli/`, `settings/` and `tests/NN-name/` |
 | `per-pod-tunnel` | The last commit with interLink's per-pod reverse tunnel (a shadow pod and `srun --overlap` per pod), before the shared tunnel |
+| `shared-tunnel` | The shared tunnel merged into `main`: one SSH connection for every job, each job's `ssh -L` to the login node, the data off Slurm's I/O forwarding |
 
 `git show <tag>:<path>` shows an old file without leaving `main`.
 
