@@ -127,10 +127,18 @@ getent hosts quay.io >/dev/null && echo 'DNS: resolves quay.io' || echo 'DNS: ca
 p=$(command -v python3) && echo "python3: $p, $(python3 --version 2>&1)" || echo 'python3: NOT found'
 p=$(command -v ssh) && echo "ssh: $p, $(ssh -V 2>&1)" || echo 'ssh: NOT found'
 p=$(command -v curl) && echo "curl: $p" || echo 'curl: none (each job then waits for its sockets only)'
+# Which of the login node's own addresses this node reaches: a name may resolve to its public address,
+# which an offline node has no route to, and the jobs must reach this very login node (the tunnel's
+# sockets are only here).
+ok=
+for b in $LOGIN_ADDRS; do
+  timeout 3 bash -c "</dev/tcp/$b/22" 2>/dev/null && ok="$ok $b"
+done
+echo "the login node's own addresses ($LOGIN_ADDRS), sshd answering from here:${ok:- none}"
 a=$(getent hosts "$HPC_LOGIN_INTERNAL" | awk '{print $1; exit}')
 echo "the login node, HPC_LOGIN_INTERNAL=$HPC_LOGIN_INTERNAL: ${a:-does not resolve}"
 if timeout 5 bash -c "</dev/tcp/$HPC_LOGIN_INTERNAL/22" 2>/dev/null; then echo "its sshd: reachable on port 22"
-else echo "its sshd: NOT reachable on port 22"; fi
+else echo "its sshd: NOT reachable on port 22${ok:+: set HPC_LOGIN_INTERNAL to one of:$ok}"; fi
 if [ ! -f "$TUN/job_key" ]; then
   echo "the jobs' key: not made yet ('make up' makes it), so logging in was not tried"
 else
@@ -169,7 +177,8 @@ cg=$(sed -n 's/^0:://p' /proc/self/cgroup)
 echo "CPUs: $(nproc) for the job, $(getconf _NPROCESSORS_ONLN) on the node; processes: ulimit -u $(ulimit -u), cgroup pids.max $(cat /sys/fs/cgroup$cg/pids.max 2>/dev/null || echo unknown)"
 echo 'probe: done'
 EOF
-  export PROBE_URLS ROOT TUN HPC_USER HPC_LOGIN_HOST HPC_LOGIN_INTERNAL
+  LOGIN_ADDRS="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | tr '\n' ' ' | sed 's/ $//')"
+  export PROBE_URLS ROOT TUN HPC_USER HPC_LOGIN_HOST HPC_LOGIN_INTERNAL LOGIN_ADDRS
   jid="$(sbatch --parsable --export=ALL -p "$SLURM_PARTITION" -A "$SLURM_ACCOUNT" -t 3 -J lisa-probe -o "$out" \
     "$script")" || { say "ERROR: sbatch failed: $jid"; return 1; }
   jid="${jid%%;*}"
