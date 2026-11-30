@@ -11,12 +11,13 @@ To change one: open it at excalidraw.com (*Open*, or drag the file in), edit, th
 
 | Diagram | Shows | Used in |
 |---|---|---|
-| `architecture` | what runs where: Ulisses, the internet, Deucalion's login node, a compute node and its shared file system; the tunnel through the login node | [architecture](../architecture.md) |
-| `data-lifecycle` | CNES's data lifecycle as it runs today, and the proposal for large data | [open problems](../open-problems.md) |
-| `tc21-time` | where TC21's 27 minutes went, pod by pod (run `20261125-165404`) | [results](../results.md) |
+| `architecture` | what runs where: Ulisses, the internet, Deucalion's login node, a compute node and its shared file system; the shared tunnel (one `ssh -R` from the cluster to sockets on the login node, each job's `ssh -L` to them over Deucalion's network, interLink's relay in the job). Redrawn on 30 Nov 2026: no shadow pod, no `srun --overlap`, no sshd in the job | [architecture](../architecture.md) |
+| `data-lifecycle` | CNES's data lifecycle as it runs today (transfer rates of 30 Nov 2026), and the proposal for large data, with why: the link's ceiling | [open problems](../open-problems.md) |
+| `tc21-time` | TC21 pod by pod, to one scale: with a tunnel per pod (`20261125-165404`, 26m52s) and with the shared tunnel (`20261130-160109`, 13m43s) | [results](../results.md) |
 
-The numbers in `tc21-time` come from that run's `TC21/workflow.json` (each pod's start and end) and
-`TC21/logs.txt` ("reverse tunnel ready after N s", and the transfers' own logs).
+The numbers in `tc21-time` come from each run's `TC21/workflow.json` (each pod's start and end) and
+`TC21/logs.txt` ("reverse tunnel ready after N s" or "lisa: tunnel ready after N s", and the transfers' own
+logs).
 
 **The logos and icons** in `architecture` are images embedded in the scene:
 - the Kubernetes, Argo, interLink and zot logos from CNCF's artwork (github.com/cncf/artwork);

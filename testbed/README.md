@@ -64,7 +64,7 @@ network mode, so running both together mixes their results.
 | Shared file systems: Lustre on `/projects`, NFSv4 on `/home` | NFSv4 served by the compute node, mounted on the login node without attribute or lookup caching (close to Lustre's coherent view) | The login node is a client, so it gets no inotify events for files written on the compute node, as on a real cluster |
 | Slurm 23.11.4 | Slurm 23.11.4, built from SchedMD's source | Same commands and job behaviour |
 | Singularity, no Docker, no root for users | Apptainer (provides the `singularity` command), user `lisa` without sudo | Same way jobs run containers |
-| Only SSH into the login node; `ssh -R` not allowed | `AllowTcpForwarding local` for `lisa` | Reproduces why the FEUP prototype uses `ssh -L` |
+| Only SSH into the login node; `ssh -R` refused until Deucalion enabled it for our account (Nov 2026) | `AllowTcpForwarding yes` and `AllowStreamLocalForwarding yes` for `lisa` (`local` until 30 Nov 2026) | The shared tunnel's end in the cluster binds Unix sockets on the login node with `ssh -R`, the jobs reach them with `ssh -L`. Unix sockets alone are not enough: OpenSSH refuses any remote forward unless `AllowTcpForwarding` allows remote ones |
 | Project folder `/projects/EEHPC-DEV-2026D02-075` | Same path | Isabel's scripts keep their defaults |
 | Ulisses: Debian, kubeadm 1.35, Calico, Argo 3.7.12, Dex, interLink 0.6.1 + SSH tunnel | Debian 13 VM set up by her `setup/kubernetes/main.sh` | Same Kubernetes side |
 | Global Storage: MinIO in Docker on an Azure VM | MinIO in Docker set up by her `setup/global_storage/main.sh`, on `ulisses` (saves a VM) | Reachable from the login node, not from an offline compute node |
@@ -128,7 +128,7 @@ Until 24 Nov 2026 the testbed also ran two tests of its own. Their code is in th
 
 | ID | Expectation |
 |---|---|
-| L1-L4 | Login node has internet; `lisa` has no sudo; `ssh -L` accepted, `ssh -R` refused |
+| L1-L5 | Login node has internet; `lisa` has no sudo; `ssh -L` and `ssh -R` accepted, of a Unix socket too (refused until 30 Nov 2026, as on Deucalion then) |
 | N1-N3 | `normal`: compute node has no internet and no DNS, but reaches the login node |
 | F1-F2 | Files written on one node are visible on the other |
 | I1-I3 | A file created on the compute node does **not** trigger inotify on the login node (I1), but is visible there (I2); a file created on the login node does (I3, control) |

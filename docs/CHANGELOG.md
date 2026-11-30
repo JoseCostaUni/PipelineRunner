@@ -15,8 +15,201 @@ Terms: **split** = interLink 0.6.1 with the split executor (Argo's `init` and `w
 node, only `main` in the Slurm job). **reverse** = interLink 0.6.3 with the reverse tunnel of its
 SSH shadow (the whole pod in the Slurm job). **Testbed** = `testbed/`, a small copy of Deucalion on
 three Lima VMs. Since 24 Nov 2026 `main` has only `reverse`; entries below that one describe both.
+**Per-pod tunnel** = that reverse tunnel, a shadow pod per pod; **shared tunnel** = what replaced it
+on 30 Nov 2026, one SSH connection for every job.
 
 ---
+
+## 2026-11-30 (evening): the diagrams redrawn for the shared tunnel; the next steps as plans
+
+**Why.** The user did not see from the diagrams what is still used (the relay) and what is gone (the
+shadow pod, `srun --overlap`, the sshd in the job), and asked for the next steps in enough detail to be
+implemented as written.
+
+**What changed** (docs only).
+- **`docs/diagrams/architecture`:** the same drawing, logos and layout, with the shared tunnel: the
+  tunnel's pod on Ulisses (made once, by `make up`) with its forwards to MinIO, the API and the mirror; its
+  SSH connection to the login node, where its sockets are; each job's `ssh -L` to them over Deucalion's
+  network ("not through Slurm"); in the job, the `ssh -L` and interLink's relay, both started by the
+  pre-exec. Gone: the shadow pod, its `srun --overlap` session, the sshd in the job, `srun`'s
+  stdin/stdout.
+- **`docs/diagrams/data-lifecycle`:** the transfer rates of 30 Nov, the tunnel set up once, and why large
+  data must stay in the HPC site (the link's ceiling, about 98 MiB/s).
+- **`docs/diagrams/tc21-time`:** the 30 Nov run under the 25 Nov one, to the same scale (3.2 px per
+  second), from the runs' own records.
+- **What the tunnel and the relay are,** said in the drawing and in `docs/architecture.md` (2.1), as the
+  user had not seen it from the icons: the tunnel is a pod (Deployment `lisa-tunnel`, running `ssh -R`);
+  the relay is interLink's Python program (its `reverse-relay.py`, run by `python3` in each job), the same
+  one as before 30 Nov, when interLink's own pre-exec started it.
+- The PNGs were exported with Excalidraw's own export (version 0.18.0, in a headless browser, at 2x, the
+  scene embedded), so they open again in Excalidraw as before; the scenes were edited by element, keeping
+  their ids and format, so their diffs show only what changed.
+- **`docs/open-problems.md`, "Next steps":** rewritten as plans, each with why (the measurements), the
+  design, the work file by file, how to verify, and what to ask a site: offload per step (bookkeeping
+  steps in the cluster), the 25 s a step spends in its job before working, the runner's folder on the
+  site's parallel file system, Argo's and interLink's fixed costs, the data inside the HPC site, cleaning
+  the code (about eight files instead of thirty), then the items already open.
+
+---
+
+## 2026-11-30 (later): the shared tunnel on Deucalion; the login node's address for the jobs; `make bench` in parallel
+
+**First `make check` on Deucalion with the shared tunnel** (`results/check-20261130-153557.txt` on
+Ulisses). `ssh -R` of a Unix socket on ln01: PASS. The compute-node probe (`cnx214`, 10.12.1.214) failed:
+on a compute node `ln01` resolves to ln01's public address, 194.210.49.1, which it has no route to, so
+its sshd did not answer. The jobs must use an internal address of ln01 itself (the tunnel's sockets are only
+there), and the address Isabel tested (10.1.0.2) was not known to be ln01's.
+
+**What changed.**
+- **The probe lists the login node's own addresses** (`hostname -I` on it, IPv4) and tries port 22 on each
+  from the compute node; when `HPC_LOGIN_INTERNAL` does not answer, it names those that do. On Deucalion
+  that gave **10.12.0.1**, which the jobs then used.
+- **`settings/deucalion.env.example`:** `HPC_LOGIN_INTERNAL` empty with why (no longer `ln01`), and
+  `JOB_KEY_FROM=10.*` (normal-x86 nodes are 10.12.x.x).
+- **`make bench` in parallel:** after one SSH connection, the same MiB through `STREAMS` connections at
+  once (default 4), and which is the limit: one connection (several tunnels would help) or the link (they
+  would not). On the testbed four carry less than one: its login VM has one CPU.
+
+**Why the parallel test.** TC21 on Deucalion with the shared tunnel (`20261130-160109`): **passed, 13m43s**
+against 26m52s with the per-pod tunnel (`20261125-165404`). Per pod (Argo's record, Slurm's, and the
+containers' logs):
+- the tunnel's set-up went from 784 s in all (69 to 99 s per pod) to 11 s (1 to 2 s per pod);
+- the rest of the time in the jobs did not move: 584 s against 570 s;
+- nor did what is outside them: interLink reports a job's end 11 to 19 s after it (its virtual kubelet
+  polls every 5 s, the plugin answers from a 10 s cache; both fixed in their code), Argo waits 10 s between
+  steps, Slurm starts a job in 2 to 4 s;
+- transfers through the tunnel got faster: rclone 51 to 55 → 64 MiB/s, Argo's stage-out of the module's
+  output 42 → 83 MiB/s, the final output 73 → 83 MiB/s. At 1 GiB that is about a minute and a half, and
+  one step's own write of 1 GiB to its emptyDir on `/home` (NFS) went from 31 MB/s to 8.9 MB/s that day
+  (114 s), which took it back: `output-file-creation` took 187 s in both runs.
+
+Then `make bench` on Deucalion (`bench-20261130-163551`, 1 GiB): Ulisses ↔ ln01 over one SSH connection 99
+and 97 MiB/s; ln01 ↔ a job through `srun` 107 and 108 MiB/s. So Slurm's I/O forwarding on its own was not
+the narrow part: two hops in series were (42 to 73 MiB/s before), and now the Ulisses ↔ ln01 link is the
+ceiling, about 98 MiB/s, that every byte still crosses. Whether that is the link or one SSH connection
+decides whether several tunnels would help, hence the parallel test.
+
+**The parallel test on Deucalion** (`bench-20261130-164855`, 1 GiB each way, 4 connections of 256 MiB):
+
+| Ulisses ↔ ln01 over SSH | to ln01 | from ln01 |
+|---|---|---|
+| one connection | 99.1 MiB/s | 96.8 MiB/s |
+| 4 connections at once, in all | 95.3 MiB/s | 94.3 MiB/s |
+| ln01 ↔ a job through `srun` (`cnx380`) | 107.4 MiB/s | 106.2 MiB/s |
+
+Four connections carry what one does (1.0 times, both ways), so the limit is not one SSH connection (its
+cipher's CPU, its TCP window) but the path between Ulisses and Deucalion, about 97 to 99 MiB/s (some 830
+Mbit/s) whatever the number of connections. It agrees with the first run (99 and 97 MiB/s). Not known: where
+on the path the limit is (Ulisses's network interface, FEUP's uplink, the network between FEUP and
+Deucalion, or ln01's); a 1 Gbit/s link somewhere would fit, but nothing here shows which.
+
+**What it means.**
+- More tunnels in parallel would not carry more: the one shared tunnel is not the bottleneck for data.
+- Bypassing Slurm's I/O forwarding helped because it removed a hop in series, not because `srun` was
+  slow on its own (107 MiB/s, about the link's speed): the per-pod tunnel put both hops, and an SSH layer
+  inside the job, one after the other (42 to 73 MiB/s in TC21); the shared tunnel has one fewer (64 to 83).
+- The ceiling for data that crosses between Ulisses and Deucalion is about 98 MiB/s: about 3 minutes for
+  each crossing of 16 GiB, about 85 minutes for 500 GB. No tunnel design goes past the link it runs over;
+  for large data, the transfers that matter have to stay inside Deucalion (open problems, next step 1).
+
+**Evidence.** `make unit`: 188 passed (new: the bench's connections against a local shell, its verdict).
+
+---
+
+## 2026-11-30: one shared tunnel, and the data off Slurm's I/O forwarding (branch `feature/single-tunnel-and-slurm-bypass`)
+
+**Problem.** TC21 on Deucalion (`20261125-165404`) took 27 minutes for 1 GiB. 13 of them were the tunnel
+coming up again in each of the nine pods (69 to 99 s each), and every byte went through `srun --overlap`'s
+stdin and stdout (Slurm's I/O forwarding), at 42 to 73 MiB/s. interLink's own source calls that carrier
+"a last resort: lower throughput" (`pkg/virtualkubelet/shadow_ssh_reverse.go`, `SSHReverseNodeExecSrun`).
+
+**What made it possible without changing interLink** (read in interLink's 0.6.3 source, and the Slurm
+plugin's):
+- interLink's reverse tunnel in the job is only a `slurm-job.vk.io/pre-exec` annotation its virtual
+  kubelet writes on the pod (`reversePreExec`): the relay, the `/etc/hosts` mapping, the wait. Any pod can
+  carry such an annotation.
+- interLink makes a shadow pod only for a pod with `interlink.eu/reverse-forwards` or exposed ports
+  (`shouldCreateShadow`).
+- The plugin makes each pod's private socket folder (`$INTERLINK_SOCKET_DIR`, 0700) before the pre-exec
+  runs, and removes it when the job ends (`prepare.go`).
+- Deucalion enabled `ssh -R` for our account (asked at the 19 Nov meeting, António's first choice), and a
+  `normal` job reaches ln01's internal address (Isabel's test, 10.1.0.2).
+
+**What changed.**
+- **The tunnel's end in the cluster:** `runner/cluster/tunnel/`, a Deployment of one replica (`lisa-tunnel`,
+  in the virtual node's namespace, interLink's `ssh-tunnel` image) whose one SSH connection binds with
+  `ssh -R` a Unix socket per service in `HPC_PROJECT_ROOT/tunnel/` on the login node, and dials each by its
+  name in the cluster. It clears stale sockets first (the site's sshd has `StreamLocalBindUnlink no`, as
+  interLink's shadow also found). `lisa up` starts it and checks from the login node that every socket is
+  there and that the Kubernetes API and the Global Storage answer through theirs (`curl --unix-socket`).
+- **The tunnel's end in every job:** `runner/hpc/tunnel/pre-exec.sh`, which Argo's `workflowDefaults` give
+  every pod as the plugin's pre-exec (`source <HPC_PROJECT_ROOT>/tunnel/pre-exec.sh`), in place of
+  `interlink.eu/reverse-forwards`. It does what interLink's pre-exec did, with interLink's relay
+  (`relay.py`, vendored unchanged), but fills the pod's sockets itself: one `ssh -N -L` from the compute
+  node to the login node over Deucalion's network, restarted if it drops. It waits until the Kubernetes
+  API answers through the whole path, says `lisa: tunnel ready after Ns`, and stops what it started when
+  the job ends, before the plugin's own clean-up.
+- **The jobs' key:** `hpc.sh install` makes `tunnel/job_key` and authorizes it in `~/.ssh/authorized_keys`
+  with `restrict,port-forwarding,command="/bin/false"` and, with `JOB_KEY_FROM`, `from=` the compute nodes;
+  `restore` removes that line (it ends with `lisa-runner-jobs`; no other line is touched).
+- **interLink's virtual kubelet** has no `Network` block: no shadow pods at all.
+- **Settings:** `HPC_LOGIN_INTERNAL` (the login node as compute nodes reach it; default `HPC_LOGIN_HOST`,
+  `ln01` for Deucalion) and `JOB_KEY_FROM`. The forwards are parsed once, with interLink's rules (listen
+  port 1024 or more, one per port, a bare name is a Service in `ARGO_NAMESPACE`).
+- **Checks:** `make check` tests `ssh -R` of a Unix socket on the login node; the compute-node probe tests
+  `ssh`, the login node's sshd at `HPC_LOGIN_INTERNAL`, and after `make up` the jobs' key logging in and
+  forwarding, and prints the node's address; no longer `srun --overlap` or `sshd`.
+- **`make bench`:** each hop's bandwidth on its own, both ways: Ulisses to the login node over SSH (the
+  tunnel's hop), and the login node to a job through `srun --overlap -u` (the per-pod tunnel's carrier).
+- **The report:** a "tunnel ready" column per pod in `where.tsv` and `report.md`, read from each pod's log
+  (the per-pod tunnel's `reverse tunnel ready after Ns` too).
+- **Testbed:** `sshd` for `lisa` now allows `ssh -R` (`AllowTcpForwarding yes`, was `local`), as Deucalion
+  does for our account now; fidelity check L4 now expects `ssh -R` accepted, and the new L5 checks a Unix
+  socket. *Found on the way:* with `AllowTcpForwarding local` and `AllowStreamLocalForwarding yes`, `ssh -R`
+  of a Unix socket is still refused ("port forwarding refused"): OpenSSH checks every remote forward, of a
+  Unix socket too, against `AllowTcpForwarding`'s remote side (`check_rfwd_permission`). So the site must
+  allow remote forwarding as such; Unix sockets alone are not a smaller request. `make check` says which
+  setting when it fails.
+- **Tag `per-pod-tunnel`** on the commit before, to run the old mode again for comparison.
+
+**Costs.**
+- **Code of ours in every job:** `pre-exec.sh`, about 70 lines of bash around interLink's relay, where
+  interLink's virtual kubelet wrote the same thing before. Its tests run it under bash with a stand-in for
+  ssh (`cli/tests/test_pre_exec.py`).
+- **One SSH connection for all jobs** between the login node and Ulisses: several pods transferring at
+  once share it. To measure (TC21 with `nb-parallel-modules: 3`).
+- **What the site must allow changes:** `ssh -R` for the account (remote forwarding, which Deucalion
+  enabled), and `ssh` from the compute nodes to the login node, instead of `srun --overlap` and `sshd` on
+  the compute nodes.
+- **A key on the site that logs in to the login node**, restricted to forwarding.
+
+**Why not keep both modes behind a setting.** Decided with the user: replace it, and keep the old one at
+the tag `per-pod-tunnel` (TC21's 25 Nov run is its measurement on Deucalion).
+
+**Evidence (testbed, 30 Nov 2026; mirror on, so every job takes the one compute node).**
+- Baseline with the per-pod tunnel, an hour before (`20261130-143421`): TC00 2m10s, tunnel 64 s; TC05
+  7m51s, tunnels 64, 70, 22 and 80 s (its workflow and outputs right; its "where" check failed because the
+  testbed keeps no Slurm accounting and `squeue` had forgotten the first job).
+- Shared tunnel (`20261130-145003`): TC00 1m20s, TC05 2m05s, every pod's tunnel ready in 1 s. Then
+  `20261130-145426`: **12 of 12** (TC00 to TC12 without TC08 and TC13), 25 step pods, 1 or 2 s each; no
+  shadow pod anywhere; nothing left on the compute node afterwards (processes, hosts files, socket folders).
+- `make check`: every check passes once the login node allows `ssh -R`; the probe's job logs in to the
+  login node with the jobs' key and may forward (`from=192.168.104.*`). `authorized_keys` keeps its other
+  lines; the jobs' line is replaced, not added again.
+- `make bench` (`bench-20261130-145345`, 256 MiB): SSH Ulisses ↔ login 299 and 388 MiB/s; `srun` stdio 246
+  MiB/s to the job and 84 MiB/s from it. On VMs of one Mac; Deucalion's numbers are what matter.
+- **The tunnel pod deleted by hand:** a new one was up 4 s later, and the next test passed. Found doing
+  this: the old pod took 30 s to stop, because `sh` as the container's first process ignores TERM, so for
+  that time two tunnels ran. `tunnel.sh` now ends its ssh and exits on TERM (without touching the sockets:
+  the new one may have bound them already), and `make test` accepts the tunnel as ready with one ready
+  replica or more. A job that starts while the tunnel is down waits for it (up to 5 minutes) rather than
+  fail: tested only with a stand-in (`cli/tests/test_pre_exec.py`); in the testbed run the job started
+  after the tunnel was back.
+- `make unit`: 186 passed (new: the pre-exec run by bash, forwards parsed as interLink does, the tunnel's
+  Deployment, the jobs' `tunnel.env`, the tunnel's time read from a pod's log).
+
+**Not done yet:** Deucalion (`make check`, `make bench`, the suite, TC21 against `20261125-165404`, then
+`obelix.h5`).
 
 ## 2026-11-26: the architecture diagram corrected, with logos
 

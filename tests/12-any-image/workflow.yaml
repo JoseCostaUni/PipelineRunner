@@ -2,7 +2,7 @@
 # in this workflow is about the HPC side. With IMAGE_MIRROR=on, every image of the
 # pod, Argo's executor too, is pulled while the job runs: Singularity on the compute node pulls it
 # from the image mirror in the cluster (zot, fetching on demand from Docker Hub, quay.io and
-# ghcr.io), through the reverse tunnel. 'make test' skips it without the mirror (its expect.yaml: needs).
+# ghcr.io), through the tunnel. 'make test' skips it without the mirror (its expect.yaml: needs).
 apiVersion: argoproj.io/v1alpha1
 kind: Workflow
 metadata:

@@ -15,13 +15,15 @@ from .settings import Settings
 COMMANDS = {
     "setup": "Argo if the cluster has none, the MinIO (GS_ENDPOINT=cluster), interLink, the sidecar",
     "check": "read-only checks of this side, the login node and one compute node (kept in results/)",
-    "up": "both sides up: the sidecar, interLink with the reverse tunnel, the artifact repository, offload",
+    "bench": "each hop's bandwidth on its own: this side <-> the login node over SSH, the login node <-> a "
+             "job through srun (kept in results/)",
+    "up": "both sides up: the sidecar, interLink, the tunnel, the artifact repository, offload",
     "test": "run the tests (default: all) and check what they produced; results in results/<run>/",
     "evidence": "configuration, versions, logs and Slurm's record of a run (default: the last)",
     "status": "what runs on both sides",
-    "diag": "interLink's processes and logs, the shadow pods and their logs",
+    "diag": "interLink's processes and logs, the tunnel and its log",
     "progress": "the workflows running: each step, its times and phase, and the Slurm job that runs it",
-    "down": "offload off, interLink stopped, the tunnel's credentials deleted",
+    "down": "offload off, the tunnel and interLink stopped, the tunnel's credentials deleted",
     "clean": "delete the test workflows (interLink then removes their job folders)",
     "restore": "clean, down, the sidecar stopped, the virtual node deleted",
     "minio": "on|off: a MinIO in the cluster as the Global Storage (GS_ENDPOINT=cluster)",
@@ -45,6 +47,10 @@ def parse(argv: list[str]) -> argparse.Namespace:
             c.add_argument("--timeout", type=int, default=1800, help="seconds before a workflow is stopped")
         elif name == "evidence":
             c.add_argument("run", nargs="?", help="a folder in results/ (default: the last run)")
+        elif name == "bench":
+            c.add_argument("mib", nargs="?", type=int, default=1024, help="MiB each way (default: 1024)")
+            c.add_argument("--streams", type=int, default=4,
+                           help="SSH connections at once in the parallel test, sharing the MiB (default: 4)")
         elif name == "cnes":
             c.add_argument("inputs", nargs="*", help="stress-test inputs to provide: idefix, asterix, obelix")
         elif name in ("minio", "mirror"):
@@ -60,6 +66,8 @@ def run(ctx: Context, a: argparse.Namespace) -> int:
             getattr(lifecycle, a.command)(ctx)
         case "check":
             inspect.check(ctx)
+        case "bench":
+            inspect.bench(ctx, a.mib, a.streams)
         case "status" | "diag" | "login" | "progress":
             getattr(inspect, a.command)(ctx)
         case "test":
@@ -83,9 +91,9 @@ def run(ctx: Context, a: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> None:
     a = parse(sys.argv[1:] if argv is None else argv)
     copy = None
-    if a.command == "check":
+    if a.command in ("check", "bench"):
         RESULTS.mkdir(exist_ok=True)
-        copy = RESULTS / f"check-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        copy = RESULTS / f"{a.command}-{time.strftime('%Y%m%d-%H%M%S')}.txt"
     console = Console(copy)
     ctx = None
     try:

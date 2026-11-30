@@ -41,12 +41,22 @@ def test_namespaced_objects_name_their_namespace():
             assert obj["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "lisa-runner"
 
 
-def test_workflow_defaults_send_pods_to_the_virtual_node():
-    d = render_one("runner/cluster/workflow-defaults.yaml", node="vn", account="acc", partition="p", forwards="a:1 b:2")
+def test_workflow_defaults_send_pods_to_the_virtual_node_through_the_tunnel():
+    d = render_one("runner/cluster/workflow-defaults.yaml", node="vn", account="acc", partition="p",
+                   pre_exec="source /r/tunnel/pre-exec.sh")
     spec = d["spec"]
     assert spec["nodeSelector"] == {"kubernetes.io/hostname": "vn"}
+    # No interLink reverse-tunnel annotation: it would make a shadow pod per pod.
     assert spec["podMetadata"]["annotations"] == {"slurm-job.vk.io/flags": "--account=acc --partition=p",
-                                                  "interlink.eu/reverse-forwards": "a:1 b:2"}
+                                                  "slurm-job.vk.io/pre-exec": "source /r/tunnel/pre-exec.sh"}
+
+
+def test_interlink_makes_no_shadow_pods():
+    """Without a Network block, interLink's tunnels are off (EnableTunnel defaults to false)."""
+    names = Template((RUNNER / "cluster/interlink/VirtualKubeletConfig.yaml").read_text()).get_identifiers()
+    c = render_one("runner/cluster/interlink/VirtualKubeletConfig.yaml", **{n: "x" for n in names})
+    assert "Network" not in c
+    assert (c["KubernetesApiAddr"], c["KubernetesApiPort"]) == ("kubernetes.default.svc.cluster.local", "6443")
 
 
 def test_the_sidecar_uses_the_subpath_fix_and_the_socket_folder():

@@ -65,10 +65,11 @@ def up(ctx: Context) -> None:
             ("interLink on this side", interlink.install)]
     if s.image_mirror:
         todo.append(("the image mirror in the cluster", image_mirror.on))
-    todo += [("the tunnel's credentials for the shadow pods", tunnel.credentials_on),
+    todo += [("the tunnel's credentials", tunnel.credentials_on),
              ("the Global Storage under a Service name", global_storage.service_on),
-             ("interLink: the tunnel to the sidecar, the API, the virtual kubelet", interlink.start),
-             ("a pod reaches the login node's sshd, as the shadows will", _probe),
+             ("interLink: the SSH tunnel to the sidecar, the API, the virtual kubelet", interlink.start),
+             ("a pod reaches the login node's sshd, as the tunnel will", _probe),
+             ("the tunnel: one ssh connection to the login node, for every job", tunnel.on),
              ("the Global Storage as Argo's artifact repository; the platform-config-map", artifacts.on),
              ("offload on", offload.on)]
     steps(ctx, *todo)
@@ -76,17 +77,18 @@ def up(ctx: Context) -> None:
 
 
 def _probe(ctx: Context) -> None:
-    if not tunnel.probe(ctx, interlink.shadow_image(ctx)):
+    if not tunnel.probe(ctx):
         raise LisaError("the pod network cannot reach the login node's SSH port: look at outgoing NAT for "
                         "pods and any firewall on this side")
 
 
 def down(ctx: Context) -> None:
     offload.off(ctx)
+    tunnel.off(ctx)
     interlink.stop(ctx)
     tunnel.credentials_off(ctx)
     global_storage.service_off(ctx)
-    ctx.say("interLink stopped; the tunnel's credentials and the Global Storage's Service deleted")
+    ctx.say("the tunnel and interLink stopped; the tunnel's credentials and the Global Storage's Service deleted")
 
 
 def clean(ctx: Context) -> None:

@@ -26,16 +26,20 @@ dnf -y install /projects/.testbed/rpms/slurm-"$V"-*.rpm /projects/.testbed/rpms/
 mkdir -p /etc/slurm
 cp /projects/.testbed/slurm.conf /etc/slurm/slurm.conf
 
-log "SSH: lisa may use ssh -L but not ssh -R (as on Deucalion)"
-if ! grep -q '^# testbed: lisa forwarding' /etc/ssh/sshd_config; then
-  cat >>/etc/ssh/sshd_config <<'EOF'
-
+# As Deucalion since Nov 2026: ssh -R enabled for our account. The shared tunnel binds Unix sockets here
+# with ssh -R (its end in the cluster) and the jobs reach them with ssh -L. Unix sockets alone would not
+# do: OpenSSH refuses any remote forward, of a Unix socket too, unless AllowTcpForwarding allows remote
+# ones ("port forwarding refused"; seen here on 30 Nov 2026 with 'local'). Until then: 'local'.
+log "SSH: lisa may forward both ways (ssh -L and ssh -R), as our account on Deucalion"
+sed -i '/^# testbed: lisa forwarding/,$d' /etc/ssh/sshd_config      # the block is last: written anew each time
+grep -q . <(tail -n 1 /etc/ssh/sshd_config) && echo >>/etc/ssh/sshd_config
+cat >>/etc/ssh/sshd_config <<'EOF'
 # testbed: lisa forwarding
 Match User lisa
-    AllowTcpForwarding local
+    AllowTcpForwarding yes
+    AllowStreamLocalForwarding yes
     X11Forwarding no
 EOF
-fi
 sshd -t
 systemctl restart sshd
 

@@ -1,10 +1,14 @@
-"""Looking without changing: check (both sides and a compute node), status, diag, a shell on the login node."""
+"""Looking without changing: check (both sides and a compute node), bench (each hop's bandwidth), status,
+diag, a shell on the login node."""
 import shutil
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 from .. import LisaError
 from ..adapters import web
-from ..components import argo, artifacts, global_storage, image_mirror, interlink, offload, sidecar
+from ..components import argo, artifacts, global_storage, image_mirror, interlink, offload, sidecar, tunnel
 from ..context import Context
 from .lifecycle import OLD_HOME, old_version_up
 
@@ -19,11 +23,81 @@ def check(ctx: Context) -> None:
     sidecar.sync(ctx)
     if not sidecar.hpc(ctx, "check", check=False):
         c.fail("the login node's checks (above)")
+    bound, why = tunnel.remote_forward(ctx)
+    c.check(bound, f"the login node's sshd lets {ctx.settings.hpc_user} bind a Unix socket with ssh -R (the tunnel)",
+            f"the login node's sshd does not let {ctx.settings.hpc_user} bind a Unix socket with ssh -R, which "
+            f"the tunnel needs (the site must allow remote forwarding for this user: AllowTcpForwarding yes or "
+            f"remote, and AllowStreamLocalForwarding not no): {why or 'no reason given'}")
     c.say(f"== a compute node of {ctx.settings.slurm_partition} (a short Slurm job)")
     if not sidecar.hpc(ctx, "probe", check=False):
         c.fail("the compute node probe (above)")
     if c.failed:
         raise LisaError("some checks failed: fix every FAIL above")
+
+
+def bench(ctx: Context, mib: int, streams: int = 4) -> None:
+    """Each hop's bandwidth on its own, mib MiB of zeros each way: this side <-> the login node over SSH (the
+    tunnel's hop), through one connection and through several at once, and the login node <-> a job through
+    srun's stdin and stdout (Slurm's I/O forwarding, which interLink's per-pod tunnel used)."""
+    s = ctx.settings
+    if streams < 2 or mib < streams:
+        raise LisaError(f"bench needs 2 streams or more, and at least 1 MiB for each (got {streams} for {mib} MiB)")
+    ctx.say(f"== this side <-> {s.hpc_login_host} over SSH, {mib} MiB each way (the tunnel's hop over the WAN)")
+    one = ssh_streams(ctx.login.openssh(), mib, 1)
+    ctx.say(f"   {'one connection:':26}{one[0]:7.1f} MiB/s to the login node, {one[1]:7.1f} from it")
+    many = ssh_streams(ctx.login.openssh(), mib, streams)
+    ctx.say(f"   {f'{streams} connections at once:':26}{many[0]:7.1f} MiB/s to the login node, {many[1]:7.1f} from it "
+            f"(in all, {mib // streams} MiB each)")
+    ctx.say("   " + verdict(one, many, streams))
+    ctx.say(f"== the login node <-> a job of {s.slurm_partition} through srun's stdin and stdout")
+    if not sidecar.hpc(ctx, "bench", str(mib), check=False):
+        raise LisaError("the login node's part of the bench failed (above)")
+
+
+def ssh_streams(command: list[str], mib: int, n: int) -> tuple[float, float]:
+    """MiB/s in all through n connections at once, mib MiB in all each way (mib // n each): sending, then
+    receiving. command runs a shell command on the far end (OpenSSH's ssh to the login node, ending with the
+    target). The connections' set-up is included, under a second."""
+    share = mib // n
+
+    def send() -> bool:
+        p = subprocess.Popen(command + ["cat > /dev/null"], stdin=subprocess.PIPE)
+        chunk = bytes(1 << 20)
+        try:
+            for _ in range(share):
+                p.stdin.write(chunk)
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        return p.wait() == 0
+
+    def receive() -> bool:
+        p = subprocess.Popen(command + [f"head -c {share << 20} /dev/zero"], stdout=subprocess.PIPE)
+        got = 0
+        while data := p.stdout.read(1 << 20):
+            got += len(data)
+        return p.wait() == 0 and got == share << 20
+
+    rates = []
+    for what, fn in (("sending to", send), ("receiving from", receive)):
+        t = time.monotonic()
+        with ThreadPoolExecutor(n) as pool:
+            ok = list(pool.map(lambda _: fn(), range(n)))
+        if not all(ok):
+            raise LisaError(f"ssh failed while {what} the login node ({ok.count(False)} of {n} connections)")
+        rates.append(share * n / (time.monotonic() - t))
+    return rates[0], rates[1]
+
+
+def verdict(one: tuple[float, float], many: tuple[float, float], n: int) -> str:
+    """What one connection against n at once says: the tunnel is one SSH connection for every job, so if n
+    carry clearly more (a third or more), its limit is per connection (one CPU for its cipher, one TCP
+    window) and several tunnels would carry more; if not, it is the link, which no tunnel goes past."""
+    up, down = (m / o for m, o in zip(many, one))
+    said = f"-> {n} connections carry {up:.1f} times one to the login node, {down:.1f} times from it: "
+    if max(up, down) >= 1.33:
+        return said + "the limit is per connection, and several tunnels in parallel would carry more"
+    return said + "the limit is the link (or something all connections share): more tunnels would not help"
 
 
 def _kubernetes_side(ctx: Context) -> None:
@@ -101,6 +175,7 @@ def status(ctx: Context) -> None:
     say(f"   artifact repository endpoint: {artifacts.endpoint_in_use(ctx) or 'none'}")
     if s.image_mirror:
         say(f"   image mirror: {image_mirror.ready(ctx)}, {s.mirror_address} for the jobs")
+    say(f"   the tunnel ({s.node}/{tunnel.NAME}): {tunnel.state(ctx)}, sockets in {tunnel.folder(s)} on the login node")
     say(f"   offload: {offload.state(ctx) if argo.installed(ctx) else 'no Argo'}")
     say(f"== login node {s.hpc_login_host}:")
     for line in sidecar.status(ctx).splitlines():

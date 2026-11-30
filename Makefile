@@ -37,7 +37,10 @@ setup: uv ## Once: Argo if missing, the MinIO, interLink, the sidecar on the log
 check: uv ## Read-only checks of both sides and a compute node (output kept in results/)
 	$(LISA) check
 
-up: uv ## Both sides up: sidecar, interLink with the reverse tunnel, artifacts, offload
+bench: uv ## Each hop's bandwidth: Ulisses <-> login node (one SSH connection, then STREAMS=4 at once), login node <-> a job through srun (MIB=1024)
+	$(LISA) bench $(MIB) $(if $(STREAMS),--streams $(STREAMS))
+
+up: uv ## Both sides up: sidecar, interLink, the tunnel, artifacts, offload
 	$(LISA) up
 
 test: uv ## Run the tests (T="00 11" for some; TIMEOUT=3600 for longer ones); report in results/<run>/report.md
@@ -56,7 +59,7 @@ results: ## results/ packed into ~/results.tgz, to copy home
 status: uv ## What runs on both sides
 	$(LISA) status
 
-diag: uv ## interLink's processes and logs, the shadow pods
+diag: uv ## interLink's processes and logs, the tunnel and its log
 	$(LISA) diag
 
 progress: uv ## The workflows running: each step, its times, phase and Slurm job (watch -n 30 make -s progress)
@@ -137,6 +140,6 @@ lint: uv ## ruff on cli/, shellcheck on the shell scripts if installed
 unit: uv ## The tool's own tests (cli/tests): no cluster needed
 	$(UV) run --frozen pytest -q
 
-.PHONY: help uv settings setup check up test evidence restore results status diag progress down clean sync hpc login \
+.PHONY: help uv settings setup check bench up test evidence restore results status diag progress down clean sync hpc login \
         minio minio-off mirror mirror-off cnes testbed-init testbed-vms testbed-test testbed testbed-check \
         testbed-start testbed-stop testbed-status testbed-clean testbed-destroy testbed-shell testbed-net lint unit

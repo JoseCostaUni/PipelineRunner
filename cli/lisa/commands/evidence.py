@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .. import LisaError, redact
-from ..components import argo, interlink, sidecar
+from ..components import argo, interlink, sidecar, tunnel
 from ..context import Context
 from ..paths import RESULTS
 
@@ -20,18 +20,21 @@ Secrets were blanked (Secret data, service-account tokens) and the folder checke
 ../report.md                 what passed: every check, with what it expected and what it got
 ../where.tsv                 every step pod -> its Slurm job, partition, compute node, state
 ../config/                   both sides' configuration as the run started
-kubernetes/*Config.yaml      interLink's configuration as used (Network.SSH.Reverse: the tunnel)
+kubernetes/*Config.yaml      interLink's configuration as used (no Network block: no shadow pods)
 kubernetes/versions.txt      interLink: the tag's commit, each binary's sha256 and Go build information;
                              Argo; Kubernetes
-kubernetes/il-vk.log         the virtual kubelet: pods, the tunnel's shadow pods, node status
+kubernetes/il-vk.log         the virtual kubelet: pods, node status
 kubernetes/il-api.log        interLink's API: its calls to the sidecar on the login node
 kubernetes/il-tunnel.log     the SSH tunnel to the sidecar
+kubernetes/tunnel.log        the shared tunnel (one ssh connection for every job): when it came up or dropped
 login-node/SlurmConfig.yaml  the plugin's configuration (SocketDirRoot, the subPath fix as SbatchPath)
 login-node/sidecar-unit.txt  the user service that runs the plugin
 login-node/versions.txt      the plugin's sha256 next to the release's published checksum; Singularity; Slurm
 login-node/slurm-jobs.txt    Slurm's record of the jobs since the run started (job name = pod UID)
 login-node/sidecar.log       the plugin's log of the run: submissions, the per-pod socket folders, deletions
-login-node/probe-compute.out the last probe of a compute node of the partition (network, python3, sshd)
+login-node/tunnel.env        what every job's end of the tunnel read: the login node, the ports, the names
+login-node/job-key-authorization.txt  the jobs' key's line in authorized_keys, the key itself blanked
+login-node/probe-compute.out the last probe of a compute node (network, python3, ssh, the login node's sshd)
 """
 
 
@@ -55,6 +58,7 @@ def evidence(ctx: Context, run: str | None) -> None:
             window = (t0.strftime(fmt), t1.strftime(fmt))
             lines = [x for x in log.read_text(errors="replace").splitlines() if window[0] <= _time(x) <= window[1]]
             (e / "kubernetes" / log.name).write_text(redact.text("".join(x + "\n" for x in lines), ctx.settings))
+    (e / "kubernetes" / "tunnel.log").write_text(redact.text(tunnel.log(ctx), ctx.settings))
     try:
         data = sidecar.evidence(ctx, started.strftime(fmt), t0.strftime(fmt), t1.strftime(fmt))
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:

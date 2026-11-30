@@ -59,6 +59,7 @@ class Pod:
     uid: str
     node: str
     slurm: object = None        # components.sidecar.SlurmJob: .id .partition .nodes .state
+    tunnel: int | None = None   # seconds its job waited for the tunnel, as its log says (None: not in it)
 
 
 @dataclass

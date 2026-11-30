@@ -1,5 +1,6 @@
 """Running the tests: put their inputs in the Global Storage, submit each workflow, wait for it, and
 gather what it did (its steps, its pods, where Slurm ran them, their output) for the checks."""
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -13,6 +14,7 @@ from .expect import Check, Outcome, Pod, evaluate
 from .suite import Test
 
 LABEL = {"lisa-test": "true"}       # every test workflow ('lisa clean' deletes them by it)
+READY = re.compile(r"tunnel ready after (\d+) ?s")
 
 
 @dataclass
@@ -75,9 +77,10 @@ def run(ctx: Context, test: Test, timeout: int, on_submit=lambda name: None) -> 
     r.seconds = int(time.time() - start)
     pods = argo.step_pods(ctx, r.workflow_name)
     jobs = sidecar.jobs(ctx) if pods else {}
+    logs = [_logs(ctx, p) for p in pods]
     r.pods = [Pod(p["metadata"]["name"], p["metadata"]["uid"], p["spec"].get("nodeName", ""),
-                  jobs.get(p["metadata"]["uid"])) for p in pods]
-    r.logs = "".join(_logs(ctx, p) for p in pods)
+                  jobs.get(p["metadata"]["uid"]), tunnel_seconds(log)) for p, log in zip(pods, logs)]
+    r.logs = "".join(logs)
     store, cache = global_storage.storage(ctx), {}
     outcome = Outcome(r.phase, _steps(r.workflow), r.pods, ctx.settings.node, ctx.settings.slurm_partition,
                       read=lambda key: cache[key] if key in cache else cache.setdefault(key, store.read_text(key)))
@@ -112,6 +115,14 @@ def _steps(workflow: dict) -> dict[str, str]:
         if n.get("type") == "Pod":
             steps.setdefault(n.get("displayName", ""), n.get("phase", ""))
     return steps
+
+
+def tunnel_seconds(log: str) -> int | None:
+    """How long the pod's job waited for the tunnel before its containers, as the job wrote it in the log
+    the plugin serves for each container: 'lisa: tunnel ready after 2s', or before the shared tunnel
+    'interLink: reverse tunnel ready after 68s'."""
+    m = READY.search(log)
+    return int(m[1]) if m else None
 
 
 def _logs(ctx: Context, pod: dict) -> str:

@@ -11,6 +11,7 @@ from ..adapters import web
 from ..adapters.processes import run
 from ..context import Context
 from ..templates import render_text
+from . import tunnel
 
 PROCESSES = ("il-tunnel", "il-api", "il-vk")
 REPO = "https://github.com/interlink-hq/interLink"
@@ -95,14 +96,9 @@ def configure(ctx: Context) -> None:
     api = render_text("runner/cluster/interlink/InterLinkConfig.yaml", socket=socket, tunnel_port=s.tunnel_port,
                       data=f"{h.root}/data/")
     vk = render_text("runner/cluster/interlink/VirtualKubeletConfig.yaml", socket=socket, node=s.node,
-                     namespace=s.node, login_host=s.hpc_login_host, hpc_user=s.hpc_user,
-                     shadow_image=shadow_image(ctx))
+                     namespace=s.node)
     (h.conf / "InterLinkConfig.yaml").write_text(api)
     (h.conf / "VirtualKubeletConfig.yaml").write_text(vk)
-
-
-def shadow_image(ctx: Context) -> str:
-    return f"ghcr.io/interlink-hq/interlink/ssh-tunnel:{ctx.settings.il_version}"
 
 
 def start(ctx: Context) -> None:
@@ -170,20 +166,15 @@ def delete_node(ctx: Context) -> None:
 
 
 def diagnostics(ctx: Context) -> str:
-    """interLink's processes, the end of their logs, and the shadow pods with their logs."""
+    """interLink's processes and the end of their logs, and the tunnel with the end of its log."""
     s, p = ctx.settings, ctx.processes
     out = [f"== Kubernetes side: interLink {version(ctx) or 'not up'}, {s.node} Ready: "
            f"{ctx.cluster.node_ready(s.node)}"]
     out += [f"   {n}: {'running' if p.running(n) else 'not running'}" for n in PROCESSES]
     for n in PROCESSES:
         out += [f"== {s.home.log}/{n}.log (last 30 lines)", p.tail(n)]
-    shadows = [x for x in ctx.cluster.list("v1", "Pod") if x["metadata"]["namespace"].endswith("-shadow")]
-    out.append("== shadow pods: " + (", ".join(f"{x['metadata']['namespace']}/{x['metadata']['name']} "
-                                              f"{x.get('status', {}).get('phase')}" for x in shadows) or "none"))
-    for x in shadows[-3:]:
-        ns, name = x["metadata"]["namespace"], x["metadata"]["name"]
-        for c in x["spec"]["containers"]:
-            out += [f"== logs {ns}/{name} {c['name']}", ctx.cluster.pod_log(ns, name, c["name"], tail=40)]
+    out += [f"== the tunnel ({s.node}/{tunnel.NAME}): {tunnel.state(ctx)}; its log (last 40 lines)",
+            tunnel.log(ctx, 40)]
     return redact.text("\n".join(out) + "\n", s)         # interLink's logs hold pods' secrets
 
 

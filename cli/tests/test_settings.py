@@ -51,6 +51,39 @@ def test_forwards_name_the_global_storage_the_api_and_the_mirror_when_on(tmp_pat
     assert "image-mirror.ns.svc.cluster.local:5000" in on.forwards
 
 
+def test_tunnel_forwards_follow_interlinks_rules(tmp_path):
+    s = Settings.load(write(tmp_path, "ARGO_NAMESPACE=ns\nGS_ENDPOINT=cluster\nIMAGE_MIRROR=on\n"
+                                      "EXTRA_FORWARDS=\"nats:4222 5433:db.other.svc.cluster.local:5432\"\n"))
+    assert [(f.listen, f.host, f.port, f.dial) for f in s.tunnel_forwards()] == [
+        (9000, "global-storage.ns.svc.cluster.local", 9000, "global-storage.ns.svc.cluster.local"),
+        (6443, "kubernetes.default.svc.cluster.local", 443, "kubernetes.default.svc.cluster.local"),
+        (5000, "image-mirror.ns.svc.cluster.local", 5000, "image-mirror.ns.svc.cluster.local"),
+        (4222, "nats", 4222, "nats.ns"),                     # a bare name: the Service in ARGO_NAMESPACE
+        (5433, "db.other.svc.cluster.local", 5432, "db.other.svc.cluster.local")]
+    aliases = s.tunnel_aliases()
+    assert aliases[:4] == ["global-storage.ns.svc.cluster.local", "global-storage.ns.svc", "global-storage.ns",
+                           "global-storage"]
+    assert "kubernetes.default" in aliases and "kubernetes" not in aliases      # not the pods' namespace
+    assert "db.other" in aliases and "db" not in aliases
+    assert s.tunnel_bind == "127.77.0.1"                     # fixed with the mirror: the plugin's ImagePrefix
+    assert Settings.load(write(tmp_path, "GS_ENDPOINT=cluster\n")).tunnel_bind == ""
+
+
+@pytest.mark.parametrize("extra, error", [("x.y:80", "below 1024"), ("9000:other:1", "two of them listen"),
+                                          ("a:b:c:d", "expected host:port"), ("bad_name:2000", "not a host")])
+def test_tunnel_forwards_that_cannot_work_are_refused(tmp_path, extra, error):
+    s = Settings.load(write(tmp_path, f"ARGO_NAMESPACE=ns\nGS_ENDPOINT=cluster\nEXTRA_FORWARDS={extra}\n"))
+    with pytest.raises(LisaError, match=error):
+        s.tunnel_forwards()
+
+
+def test_the_login_node_for_compute_nodes_defaults_to_its_name(tmp_path):
+    s = Settings.load(write(tmp_path, "HPC_LOGIN_HOST=ln01.example.org\n"))
+    assert (s.hpc_login_internal, s.job_key_from) == ("ln01.example.org", "")
+    s = Settings.load(write(tmp_path, "HPC_LOGIN_HOST=ln01.example.org\nHPC_LOGIN_INTERNAL=ln01\nJOB_KEY_FROM=10.*\n"))
+    assert (s.hpc_login_internal, s.job_key_from) == ("ln01", "10.*")
+
+
 def test_external_global_storage_port(tmp_path):
     s = Settings.load(write(tmp_path, "GS_ENDPOINT=192.168.104.4:9000\n"))
     assert (s.gs_in_cluster, s.gs_host, s.gs_port) == (False, "192.168.104.4", 9000)

@@ -14,10 +14,13 @@ from . import LisaError
 from .paths import Home
 
 _VAR = re.compile(r"\$(\w+)|\$\{(\w+)\}")
+_HOST = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?")
+API_NAME, API_PORT = "kubernetes.default.svc.cluster.local", 6443   # the Kubernetes API, as jobs reach it
 
 # Keys this version reads; anything else in the file is reported by 'check' and otherwise ignored.
 KNOWN = {
-    "HPC_LOGIN_HOST", "HPC_USER", "HPC_PROJECT_ROOT", "SLURM_ACCOUNT", "SLURM_PARTITION", "SIDECAR_UNIT",
+    "HPC_LOGIN_HOST", "HPC_LOGIN_INTERNAL", "JOB_KEY_FROM", "HPC_USER", "HPC_PROJECT_ROOT", "SLURM_ACCOUNT",
+    "SLURM_PARTITION", "SIDECAR_UNIT",
     "SIDECAR_PORT", "SSH_KEY", "INTERLINK_NODE_NAME", "ARGO_NAMESPACE", "TUNNEL_PORT", "VK_PORT", "VK_IP",
     "K8S_API_HOST", "K8S_API_PORT", "GS_ENDPOINT", "GS_BUCKET", "GS_INSECURE", "GS_ACCESS_KEY",
     "GS_SECRET_KEY", "GS_SERVICE", "GS_GLOBAL_PREFIX", "CNES_DIR", "MINIO_SIZE",
@@ -51,9 +54,21 @@ def read_env_file(path: Path) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
+class Forward:
+    """One endpoint in the cluster that every job reaches through the tunnel, written as interLink's
+    'interlink.eu/reverse-forwards' wrote them: "host:port" or "listen-port:host:port"."""
+    listen: int         # the port on the job's loopback address; also the socket's name on the login node
+    host: str           # the name the job uses (mapped in its containers' /etc/hosts)
+    port: int           # the endpoint's port in the cluster
+    dial: str           # what the tunnel's end in the cluster connects to
+
+
+@dataclass(frozen=True)
 class Settings:
     source: Path
     hpc_login_host: str
+    hpc_login_internal: str         # the login node as compute nodes reach it, over the HPC system's network
+    job_key_from: str               # an authorized_keys from= pattern for the jobs' key; empty: anywhere
     hpc_user: str
     hpc_project_root: str
     slurm_account: str
@@ -105,6 +120,8 @@ class Settings:
         return cls(
             source=path,
             hpc_login_host=get("HPC_LOGIN_HOST", ""),
+            hpc_login_internal=get("HPC_LOGIN_INTERNAL") or get("HPC_LOGIN_HOST", ""),
+            job_key_from=get("JOB_KEY_FROM", ""),
             hpc_user=get("HPC_USER", ""),
             hpc_project_root=get("HPC_PROJECT_ROOT", "").rstrip("/"),
             slurm_account=get("SLURM_ACCOUNT", ""),
@@ -193,17 +210,67 @@ class Settings:
 
     @property
     def forwards(self) -> list[str]:
-        """What every pod asks the reverse tunnel for: the Global Storage, the Kubernetes API on a port an
-        unprivileged sshd can bind, the image mirror if on, and EXTRA_FORWARDS."""
-        f = [f"{self.gs_fqdn}:{self.gs_port}", "6443:kubernetes.default.svc.cluster.local:443"]
+        """What every job reaches through the tunnel: the Global Storage, the Kubernetes API on a port the
+        job's unprivileged relay can bind, the image mirror if on, and EXTRA_FORWARDS."""
+        f = [f"{self.gs_fqdn}:{self.gs_port}", f"{API_PORT}:{API_NAME}:443"]
         if self.image_mirror:
             f.append(self.mirror_address)
         return f + list(self.extra_forwards)
 
+    def tunnel_forwards(self) -> list[Forward]:
+        """The forwards parsed, with interLink 0.6.3's rules (shadow_ssh_reverse.go, parseReverseForward):
+        a listen port of 1024 or more, one forward per listen port, a host name or IP address. A bare
+        Service name means the one in ARGO_NAMESPACE, as it would in the pod's own namespace."""
+        out: list[Forward] = []
+        for spec in self.forwards:
+            parts = spec.split(":")
+            try:
+                if len(parts) == 2:
+                    host, port = parts[0], int(parts[1])
+                    listen = port
+                elif len(parts) == 3:
+                    listen, host, port = int(parts[0]), parts[1], int(parts[2])
+                else:
+                    raise ValueError
+            except ValueError:
+                raise LisaError(f"tunnel forward '{spec}': expected host:port or listen-port:host:port") from None
+            if not _HOST.fullmatch(host) or not 0 < port < 65536:
+                raise LisaError(f"tunnel forward '{spec}': not a host name and a port")
+            if not 1024 <= listen < 65536:
+                raise LisaError(f"tunnel forward '{spec}': port {listen} is below 1024, which the job's "
+                                "unprivileged relay cannot bind; use listen-port:host:port")
+            if any(f.listen == listen for f in out):
+                raise LisaError(f"tunnel forwards: two of them listen on port {listen}")
+            dial = host if "." in host or host == "localhost" else f"{host}.{self.namespace}"
+            out.append(Forward(listen, host, port, dial))
+        return out
+
+    def tunnel_aliases(self) -> list[str]:
+        """The names the jobs' containers resolve to the tunnel, as interLink derives them
+        (reverseHostAliases): each host as given and, for a Service's full name, the shorter forms the
+        cluster's DNS also answers; the bare Service name only in ARGO_NAMESPACE."""
+        names: list[str] = []
+        for f in self.tunnel_forwards():
+            more = [f.host]
+            parts = f.host.split(".")
+            if len(parts) >= 4 and parts[2] == "svc":
+                more += [f"{parts[0]}.{parts[1]}.svc", f"{parts[0]}.{parts[1]}"]
+                if parts[1] == self.namespace:
+                    more.append(parts[0])
+            names += [n for n in more if n not in names]
+        return names
+
+    @property
+    def tunnel_bind(self) -> str:
+        """The jobs' loopback address: fixed with the image mirror (Singularity pulls from it before the
+        containers exist, so the plugin's ImagePrefix names it); otherwise empty: each job derives its own."""
+        return self.mirror_bind if self.image_mirror else ""
+
     # --- the login node ---------------------------------------------------------------------------
     def hpc_path(self, *parts: str) -> str:
         """A path under HPC_PROJECT_ROOT on the login node: runner/ (what 'sync' copies there), sidecar/
-        (the Slurm plugin, its configuration, log and job folders), sock/ (the tunnel's sockets), images/."""
+        (the Slurm plugin, its configuration, log and job folders), sock/ (the plugin's per-pod socket
+        folders), tunnel/ (the tunnel's sockets, and what every job runs to reach them), images/."""
         return "/".join((self.hpc_project_root,) + parts)
 
 

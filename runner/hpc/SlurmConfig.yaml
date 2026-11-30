@@ -2,7 +2,7 @@
 # the Kubernetes side, 'sync' copies it to HPC_PROJECT_ROOT/runner, and hpc.sh install puts it in
 # HPC_PROJECT_ROOT/sidecar and restarts the sidecar when it changed. Based on Isabel Moutinho's
 # (setup/hpc/1-bridge.sh) without what only that prototype used, set up for the
-# reverse tunnel:
+# shared tunnel:
 #
 #   SbatchPath          the subPath fix, the one wrapper left (runner/hpc/subpath-fix/sbatch)
 #   ImagePrefix         where images come from, as compute nodes cannot pull from the internet: the
@@ -12,7 +12,7 @@
 #   --no-eval           Apptainer would evaluate every environment value a second time and corrupt
 #                       Argo's ARGO_TEMPLATE
 #   --contain           each container gets its own /tmp, as in Kubernetes
-#   SocketDirRoot       where each job's tunnel sockets live (shared with the compute nodes)
+#   SocketDirRoot       each pod's private socket folder, where its job's end of the tunnel binds
 #   ResourceScriptPath  a fixed capacity: plugin 0.6.3 reports the free memory it sees, which fell
 #                       below one pod's request on the testbed and left pods Pending
 SidecarURL: "http://127.0.0.1"
