@@ -20,6 +20,94 @@ on 30 Nov 2026, one SSH connection for every job.
 
 ---
 
+## 2026-12-01 (later): Isabel's reverse port forward, compared
+
+**What changed** (docs only). `docs/architecture.md`, new section 2.5: Isabel's branch
+`reverse-port-forward` (24 to 27 Nov 2026) against the shared tunnel.
+
+**Why.** Her branch has the same core as the shared tunnel, one SSH connection with `ssh -R` and a relay,
+six days earlier, and it also keeps the data off Slurm's I/O forwarding. So that is no longer a difference
+between the two. What differs:
+- **Her relay is on the login node, open on its internal address.** Anyone on Deucalion's network can reach
+  the S3 and the Kubernetes API, unencrypted. Ours is one relay per job, behind the job's own `ssh -L` and
+  Unix sockets only our user can open.
+- **Her workflows need every offloaded template edited.** Ours stay unchanged.
+- **Her zot runs on the login node,** so images come from the internet without crossing the link (Docker Hub
+  only).
+- **Her setup needs root on the Kubernetes side,** is for one user, and runs interLink 0.6.1.
+
+Performance should be about the same: both are bound by the Kubernetes side's link and by the same fixed
+costs per step. Hers has not been measured. Her `sbatch-subpath-fix` is our `runner/hpc/subpath-fix/sbatch`.
+
+---
+
+## 2026-12-01: where the 98 MiB/s ceiling is, measured by hand
+
+**What.** Measurements on Ulisses, by hand, to tell whether any of the usual remedies for slow SSH
+transfers could raise the ceiling `make bench` found on 30 Nov. Each sends 1 GiB of zeros
+(`head -c 1G /dev/zero`) through `ssh -o ControlMaster=no -o ControlPath=none` to `cat > /dev/null` on the
+login node, or receives it back, under `time`:
+
+| Test | Time | Speed |
+|---|---|---|
+| One connection to ln01, one way | 10.3 s | 99 MiB/s |
+| One connection to ln01, 1 GiB each way at once | 13.2 s | 78 MiB/s each way, 156 in all |
+| One connection to ln01 and one to ln02 at once (194.210.49.1 and .2) | 19.6 s | 105 MiB/s in all |
+| Two connections to ln01 at once, one sending 1 GiB and one receiving 1 GiB | 11.3 s | 90 MiB/s each way, 181 in all |
+
+Also, `ssh -G` on Ulisses says `controlmaster false`: the 4 connections of `make bench` on 30 Nov were 4
+TCP connections, not one shared.
+
+**What it means.**
+- **The cap is not per connection.** 4 connections carry what one does, and they really were 4. So it is
+  neither OpenSSH's 2 MiB channel window over the round trip nor one CPU doing the cipher. HPN-SSH,
+  another cipher, or multi-stream SFTP (rclone, lftp) would not help, and they would not fit anyway: the
+  data moves through S3 clients (Argo's executor, rclone), not file copies.
+- **Nor is it per login node.** ln01 and ln02 have different public addresses, and together they carry
+  what one does. Spreading jobs or tunnels over the login nodes would not help. The cap is one that both
+  paths share.
+- **It is Ulisses's network card.** Its only physical port, `eno1`, runs at 1 Gbit/s
+  (`/sys/class/net/eno1/speed` is 1000). The `cali*` ports at 10000 are Calico's virtual links to the pods,
+  and `tunl0` is Calico's tunnel. 99 MiB/s through SSH is about 830 Mbit/s, roughly what 1 Gbit/s leaves
+  after TCP and SSH. Every byte between Ulisses and the outside shares that port: the tunnel, MinIO's other
+  clients, the image mirror, and the cluster's other users. Whatever lies beyond it (FEUP's link, RCTS)
+  cannot be seen until the card is faster.
+- **One connection loses about a fifth of each direction when it carries both at once** (78 against
+  99 MiB/s). That happens when rclone copies between two buckets through the tunnel, or when pods move
+  data in opposite directions at the same time. Two connections, one each way, recover most of it: 90 MiB/s
+  each way. So a second tunnel connection would raise each direction from 78 to about 90 MiB/s while data
+  flows both ways, and change nothing while it flows one way. The rest of the gap (90 against 99) is not
+  explained; each test ran once.
+- **The cluster is one machine.** `kubectl get nodes` lists `ulisses` (the control plane) and our virtual
+  node, which runs on the same machine. There is no other node with a faster card for the tunnel's pod.
+
+**Consequence.** No transfer tool goes past this ceiling between Ulisses and Deucalion. The ceiling is this
+deployment's hardware, not the design's: a faster card in Ulisses, or a Kubernetes side elsewhere, would
+carry more through the same tunnel. Within it, the only gain left is a second tunnel connection, for
+traffic both ways at once (78 to about 90 MiB/s each way). On the testbed, with no physical card in
+between, one SSH connection carried 299 to 388 MiB/s (VMs on one Mac, so only a hint of what one connection
+can do). The only way past the link is to keep the data in the HPC site (next step 5), which is not
+CNES's model (below).
+
+**Correction: where CNES wants the data.** The entries of 25 Nov (17:50, and the one that added TC21) say
+the LocalStorage must be inside Deucalion "as in CNES's own data lifecycle". That was our inference, not
+CNES's statement. The minutes of the meeting of 9 Nov 2026 (ESA's, "Portugal activities status - Interlink
+on EuroHPC") say otherwise:
+- Bastien's first proposed improvement: "deploy a second cloud bucket to act as a DCC LocalStorage", and copy
+  into it from the GlobalStorage. His second, the May proposal: `init` and `wait` on the login nodes,
+  staging between that LocalStorage and the pod's ephemeral storage on Deucalion's shared file system.
+- Bastien and Hugo: pods "should always follow the data lifecycle defined by DDPC (staging-in/out or
+  streaming)"; "Algorithm cannot rely on a shared posix filesystem availability."
+- Left open: Marco questioned copying the same files to many pods, and Hugo was to schedule a meeting on
+  the data lifecycle.
+
+So CNES's model is an S3 LocalStorage, a cloud bucket in Bastien's words, with pods staging data in and
+out. The minutes do not say where that bucket must be: not that it must be the cluster's, nor that it may
+not be in the HPC site. The entries of 25 Nov stay as written. Next step 5 in `docs/open-problems.md` is now a proposal to bring to that
+meeting, with the measurements, and `docs/results.md` and `docs/operations.md` say so too.
+
+---
+
 ## 2026-11-30 (evening): the diagrams redrawn for the shared tunnel; the next steps as plans
 
 **Why.** The user did not see from the diagrams what is still used (the relay) and what is gone (the

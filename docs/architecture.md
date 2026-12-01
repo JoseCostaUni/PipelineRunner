@@ -178,6 +178,32 @@ tunnel's path) for comparison ([results](results.md)).
 | What the site must allow | `srun --overlap`, `sshd` on the compute nodes | `ssh -R` for the account; `ssh` from the compute nodes to the login node |
 | Code of ours in the job | none (interLink's pre-exec) | `pre-exec.sh`, about 70 lines of bash around interLink's relay |
 
+### 2.5 Against Isabel's reverse port forward
+
+Her branch `reverse-port-forward` of
+[STAR-PORT/lisa-pipeline-runner](https://github.com/STAR-PORT/lisa-pipeline-runner/tree/reverse-port-forward)
+(24 to 27 Nov 2026, read on 1 Dec) has the same core: one SSH connection from the Kubernetes side with
+`ssh -R`, and a relay. What differs is where the relay is, and who can reach it.
+
+| | hers | ours (shared tunnel) |
+|---|---|---|
+| The relay | one, on the login node, listening on its internal address (`10.1.0.2:19001`, `:19002`) | one per job, on the compute node's loopback |
+| How a job reaches it | plain TCP over Deucalion's network | its own `ssh -L` to the login node, with a key that may only forward |
+| Who else can reach the S3 and the Kubernetes API | anyone on Deucalion's internal network, and any login-node user through the forwards' loopback ports | no one: Unix sockets only our user can open, and a relay that accepts only the job's user |
+| Encryption inside Deucalion | none | SSH |
+| Set-up per job | none | 1 to 2 s |
+| Images | zot on the login node, from Docker Hub over the login node's internet (not through the link) | zot in the cluster, through the tunnel; any registry, with the private one's token kept in the cluster |
+| Workflows | every offloaded template carries the node selector, tolerations, Slurm flags, a `podSpecPatch` (host aliases, the API's address and port in `init`, `main` and `wait`) and an artifact repository for the HPC side | unchanged: `workflowDefaults` add all of it; CNES's pipeline runs as it is (TC21) |
+| On the login node, besides the plugin | two services (the relay, zot) | none |
+| Kubernetes side | root on the host; one user per cluster | no root; a virtual node, namespace and ports per person |
+| interLink | 0.6.1, whose plugin reports failed jobs as successful (fixed in 0.6.3) | 0.6.3 |
+| Throughput | not measured: one encryption hop fewer, and on Ulisses the same 1 Gbit/s ceiling | 83 MiB/s for Argo's transfers, against a ceiling of about 98 ([results](results.md)) |
+
+So the two perform about the same: the data's ceiling is the Kubernetes side's link for both, and a step's
+fixed costs (Slurm, interLink, Argo) are the same. Hers is simpler and its first pull of an image skips the
+link; ours keeps the services closed to other users and the workflows unchanged. Her
+`sbatch-subpath-fix` is this repository's `runner/hpc/subpath-fix/sbatch`.
+
 ## 3. What is configuration, and what is ours
 
 Almost everything is configuration of Argo, interLink and the Slurm plugin. It lives in `runner/`,

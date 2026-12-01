@@ -18,7 +18,9 @@ is in the [CHANGELOG](CHANGELOG.md).
 - **30 Nov 2026: the shared tunnel on Deucalion.** TC21 passes in 13m43s (`20261130-160109`): the
   tunnel's set-up is 1 to 2 s per pod, and transfers reach 64 to 83 MiB/s. The rest of each step did not
   change (about 50 s per step that is neither data nor work). `make bench`: the link between Ulisses and
-  Deucalion carries about 98 MiB/s, through one SSH connection or four, so more tunnels would not help;
+  Deucalion carries about 98 MiB/s, through one SSH connection, four, or two login nodes at once: Ulisses's
+  only network port is 1 Gbit/s. More tunnels would help only traffic both ways at once (78 to 90 MiB/s
+  each way);
   `srun` on its own carries 107 ([results](results.md), "TC21 on Deucalion, per-pod tunnel against shared
   tunnel").
 
@@ -156,12 +158,31 @@ them settings, with our measurements as the reason; the cache protects the site'
 `squeue` calls, so propose them as settings with today's defaults, not as new defaults. Gain: up to about
 10 s per step, at sites that choose it.
 
-### 5. Keep the data inside the HPC site
+### 5. Keep the data inside the HPC site (a proposal to CNES, not their model)
 
 **Why.** Every stage-in and stage-out crosses between the cluster and the HPC site. The link between
-Ulisses and Deucalion carries about 98 MiB/s, through one SSH connection or four (`make bench`, 30 Nov):
-no tunnel design carries more. 500 GB is about 85 minutes each time it crosses. CNES's own data
-lifecycle puts each DCC's LocalStorage inside the DCC, next to its compute nodes.
+Ulisses and Deucalion carries about 98 MiB/s, through one SSH connection or four (`make bench`, 30 Nov),
+and through two login nodes at once (1 Dec): no tunnel design carries more. The cap is Ulisses's only
+network port, 1 Gbit/s; a Kubernetes side with a faster card would raise it, but not past what the sites'
+links carry. 500 GB is about 85 minutes each time it crosses.
+
+**CNES's position** (meeting of 9 Nov 2026, ESA's minutes "Portugal activities status - Interlink on
+EuroHPC"):
+- The DCC's LocalStorage is an S3 bucket. Bastien's first proposed improvement was to "deploy a second cloud
+  bucket to act as a DCC LocalStorage", with the ingest copying into it from the GlobalStorage.
+- Pods only stage data in and out between that LocalStorage and their ephemeral storage (on Deucalion, a
+  folder on the shared file system), or stream it. Bastien and Hugo: "Algorithm cannot rely on a shared
+  posix filesystem availability."
+- Left open: Marco questioned copying the same files to many pods, and Hugo was to schedule a meeting on
+  the data lifecycle.
+
+So their model is an S3 LocalStorage, a cloud bucket in Bastien's words, that pods stage data in and out
+of. The minutes do not say where that bucket must be: not that it must be the cluster's, nor that it may
+not be in the HPC site. Until 1 Dec these documents said CNES's lifecycle puts it next to the compute
+nodes ("as in CNES's own data lifecycle"), which was our inference. This item is a proposal to bring to
+that meeting, with the measurements: an S3 LocalStorage inside the HPC site keeps their stage-in and
+stage-out model, and changes only where the bucket is. If it stays outside, the ceiling stays the link's,
+and what raises it is the Kubernetes side's network.
 
 **Design.** A LocalStorage (S3) inside the HPC site, reached by the compute nodes over the site's
 network; the tunnel then carries control only (the Kubernetes API, status, logs). For the offloaded steps

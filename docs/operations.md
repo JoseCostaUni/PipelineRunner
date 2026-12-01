@@ -252,7 +252,7 @@ interface (a UI, a submission service) would rely on the same:
 | Their images: Docker Hub, `public.ecr.aws`, and ESA's GitLab registry (private) | compute nodes cannot pull; every ingest runs ESA's reference scanner | the image mirror, with a `read_registry` token |
 | Memory for converting an image in the job | Singularity converts each new image inside the job, under its memory limit | with the mirror, every job asks for its node's whole memory |
 | Room for each module's data on the HPC side | a module's emptyDirs (its input, ephemeral data, outputs) are folders on the shared file system | `HPC_PROJECT_ROOT`: 25 GiB on Deucalion's `/home` (`quotahome`); `/projects` for more |
-| Bandwidth between the compute nodes and the LocalStorage | every stage-in and stage-out crosses it | today the tunnel (not measured yet: TC21); for large data, a LocalStorage inside the HPC site (open problems) |
+| Bandwidth between the compute nodes and the LocalStorage | every stage-in and stage-out crosses it | the tunnel, about 98 MiB/s on Deucalion (the link's ceiling); CNES's model for the LocalStorage is a cloud S3 bucket (meeting of 9 Nov 2026), so one inside the HPC site is only a proposal to them (open problems, item 5) |
 
 ### Sizes
 

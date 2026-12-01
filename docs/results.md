@@ -34,6 +34,7 @@ was for.
 | `20261130-145426` | testbed, mirror on | **shared tunnel** | **12 of 12 pass** (TC00 to TC12 but TC08, TC13): 25 step pods, tunnel ready in 1 or 2 s in each; TC11 still `internet: blocked`. No process, hosts file or socket folder left on the compute node after |
 | `20261130-160109` | **Deucalion**, `normal-x86` | **shared tunnel**; CNES's stress pipeline, unchanged (TC21), mirror and token | **TC21 passes in 13m43s** (26m52s with the per-pod tunnel, `20261125-165404`). Tunnel set-up 1 to 2 s in each of the 9 pods (69 to 99 s before); the jobs reach ln01 at 10.12.0.1. Nodes `cnx055`, `cnx122`, `cnx166`, `cnx168`, `cnx230`, `cnx486` |
 | `bench-20261130-163551`, `bench-20261130-164855` | **Deucalion** | `make bench`, 1 GiB | Ulisses ↔ ln01 over one SSH connection 99 and 97 MiB/s, and 95 and 94 MiB/s in all through 4 at once: the limit is the link, not one connection. ln01 ↔ a job through `srun` 107 and 106 MiB/s |
+| by hand, 1 Dec 2026 (on Ulisses: `time`, 1 GiB of zeros through `ssh -o ControlMaster=no`) | **Deucalion** | 1 GiB | One connection to ln01: 99 MiB/s. One connection, both ways at once: 78 MiB/s each way (156 in all). One connection to ln01 and one to ln02 at once (194.210.49.1 and .2): 105 MiB/s in all, as one. `ControlMaster` is off on Ulisses, so the 4 connections of `make bench` were 4. The cap is not per connection nor per login node, but one every path from Ulisses shares: Ulisses's only physical network port, `eno1`, is 1 Gbit/s, and the cluster has no other node. Two connections, one sending and one receiving at once: 90 MiB/s each way |
 | `bench-20261130-145345` | testbed | `make bench`, 256 MiB | Ulisses ↔ login node over SSH: 299 MiB/s up, 388 MiB/s down. Login node ↔ job through `srun --overlap -u`: 246 MiB/s to the job, 84 MiB/s from it (VMs on one Mac: says nothing about Deucalion) |
 
 ## Time
@@ -69,7 +70,12 @@ minute and a half in all, which one step's own write of 1 GiB to its emptyDir on
 that day (8.9 MB/s against 31 MB/s: 114 s; `output-file-creation` took 187 s in both runs).
 
 **The link is the ceiling for data** (`make bench`): Ulisses ↔ ln01 carries 97 to 99 MiB/s through one SSH
-connection and no more through four at once, and ln01 ↔ a job through `srun` 106 to 108 MiB/s. Slurm's I/O
+connection and no more through four at once, nor through two login nodes at once (105 MiB/s in all, 1 Dec):
+the cap is one that every path from Ulisses shares, not each connection's or each login node's. It is
+Ulisses's network card: its only physical port, `eno1`, is 1 Gbit/s, which leaves about 99 MiB/s through
+SSH. The ceiling is this deployment's hardware, not the design's (the cluster has no other node). One
+connection carrying both directions at once gives each 78 MiB/s; two connections, one each way, give each 90.
+ln01 ↔ a job through `srun` carries 106 to 108 MiB/s. Slurm's I/O
 forwarding was not slow on its own; the per-pod tunnel put it and the link (and an SSH layer in the job) in
 series. Any data that crosses between Ulisses and Deucalion is bounded by about 98 MiB/s: about 85 minutes
 for each crossing of 500 GB.
@@ -110,7 +116,8 @@ between steps. A step that moves no data (the ingest's cache check) took as long
 **What it means.** At 1 GiB the time is the per-pod overhead; at hundreds of GB it would be the bandwidth:
 at 40 to 75 MiB/s per pod, 500 GB takes about 2 to 3.5 hours each time it crosses the tunnel, and every
 stage-in and stage-out crosses it. Both point to keeping the data inside the HPC site (a LocalStorage next
-to the compute nodes) and to setting a pod up once rather than per step ([open problems](open-problems.md)).
+to the compute nodes; CNES's model is a cloud S3 bucket, so only a proposal to them) and to setting a pod up
+once rather than per step ([open problems](open-problems.md)).
 Not measured yet: several pods transferring at once (each has its own tunnel), and the time Slurm's queue
 adds apart from the tunnel.
 
